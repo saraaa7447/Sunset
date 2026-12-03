@@ -8,6 +8,9 @@ The goal is a Mac-first Bluesky client - multi-window architecture, native menus
 
 The design and philosophy of this app is mainly inspired by the 2019 Twitter for Mac Catalyst app that has been abandoned since 2023.
 
+<img width="1812" height="1453" alt="image" src="https://github.com/user-attachments/assets/a8b73088-d1ca-4c31-8267-45e7d03590b5" />
+
+
 ## What Sunset can do
 
 ### The basics
