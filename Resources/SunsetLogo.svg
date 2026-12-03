@@ -1,0 +1,159 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg width="940px" height="940px" viewBox="0 0 940 940" version="1.1" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink">
+    <title>Frame</title>
+    <defs>
+        <path d="M0,0 L940,0 L940,940 L0,940 L0,0 Z" id="path-1"></path>
+        <linearGradient x1="50%" y1="0%" x2="50%" y2="99.6580324%" id="linearGradient-2">
+            <stop stop-color="#1B318C" offset="0%"></stop>
+            <stop stop-color="#556EC3" offset="20.0830767%"></stop>
+            <stop stop-color="#B1DDFF" offset="41.2107517%"></stop>
+            <stop stop-color="#DDE2E4" offset="60.6685592%"></stop>
+            <stop stop-color="#F5D79E" offset="75.8638644%"></stop>
+            <stop stop-color="#FEA056" offset="100%"></stop>
+        </linearGradient>
+        <radialGradient cx="50%" cy="50%" fx="50%" fy="50%" r="92.7301894%" id="radialGradient-3">
+            <stop stop-color="#FFFFFF" offset="0%"></stop>
+            <stop stop-color="#FFC86B" offset="100%"></stop>
+        </radialGradient>
+        <circle id="path-4" cx="462" cy="941" r="270"></circle>
+        <filter x="-10.9%" y="-13.0%" width="121.9%" height="121.9%" filterUnits="objectBoundingBox" id="filter-5">
+            <feGaussianBlur stdDeviation="0" in="SourceGraphic"></feGaussianBlur>
+        </filter>
+        <filter x="-17.4%" y="-19.4%" width="134.8%" height="134.8%" filterUnits="objectBoundingBox" id="filter-6">
+            <feMorphology radius="11.5" operator="dilate" in="SourceAlpha" result="shadowSpreadOuter1"></feMorphology>
+            <feOffset dx="0" dy="-11" in="shadowSpreadOuter1" result="shadowOffsetOuter1"></feOffset>
+            <feGaussianBlur stdDeviation="18" in="shadowOffsetOuter1" result="shadowBlurOuter1"></feGaussianBlur>
+            <feColorMatrix values="0 0 0 0 0.976373203   0 0 0 0 0.839159444   0 0 0 0 0.498702892  0 0 0 0.581291999 0" type="matrix" in="shadowBlurOuter1"></feColorMatrix>
+        </filter>
+        <polygon id="path-7" points="102.75113 55.3365047 99.5183106 57.0360981 100.135724 53.4363014 97.5203187 50.8869112 101.13472 50.3617079 102.75113 47.0865047 104.367539 50.3617079 107.98194 50.8869112 105.366535 53.4363014 105.983948 57.0360981"></polygon>
+        <filter x="-178.9%" y="-184.4%" width="457.8%" height="447.4%" filterUnits="objectBoundingBox" id="filter-8">
+            <feMorphology radius="1.5" operator="dilate" in="SourceAlpha" result="shadowSpreadOuter1"></feMorphology>
+            <feOffset dx="0" dy="0" in="shadowSpreadOuter1" result="shadowOffsetOuter1"></feOffset>
+            <feGaussianBlur stdDeviation="4" in="shadowOffsetOuter1" result="shadowBlurOuter1"></feGaussianBlur>
+            <feColorMatrix values="0 0 0 0 1   0 0 0 0 1   0 0 0 0 1  0 0 0 0.516543515 0" type="matrix" in="shadowBlurOuter1"></feColorMatrix>
+        </filter>
+        <polygon id="path-9" points="386.75113 74.3365047 383.518311 76.0360981 384.135724 72.4363014 381.520319 69.8869112 385.13472 69.3617079 386.75113 66.0865047 388.367539 69.3617079 391.98194 69.8869112 389.366535 72.4363014 389.983948 76.0360981"></polygon>
+        <filter x="-178.9%" y="-184.4%" width="457.8%" height="447.4%" filterUnits="objectBoundingBox" id="filter-10">
+            <feMorphology radius="1.5" operator="dilate" in="SourceAlpha" result="shadowSpreadOuter1"></feMorphology>
+            <feOffset dx="0" dy="0" in="shadowSpreadOuter1" result="shadowOffsetOuter1"></feOffset>
+            <feGaussianBlur stdDeviation="4" in="shadowOffsetOuter1" result="shadowBlurOuter1"></feGaussianBlur>
+            <feColorMatrix values="0 0 0 0 1   0 0 0 0 1   0 0 0 0 1  0 0 0 0.516543515 0" type="matrix" in="shadowBlurOuter1"></feColorMatrix>
+        </filter>
+        <polygon id="path-11" points="618.75113 90.3365047 615.518311 92.0360981 616.135724 88.4363014 613.520319 85.8869112 617.13472 85.3617079 618.75113 82.0865047 620.367539 85.3617079 623.98194 85.8869112 621.366535 88.4363014 621.983948 92.0360981"></polygon>
+        <filter x="-178.9%" y="-184.4%" width="457.8%" height="447.4%" filterUnits="objectBoundingBox" id="filter-12">
+            <feMorphology radius="1.5" operator="dilate" in="SourceAlpha" result="shadowSpreadOuter1"></feMorphology>
+            <feOffset dx="0" dy="0" in="shadowSpreadOuter1" result="shadowOffsetOuter1"></feOffset>
+            <feGaussianBlur stdDeviation="4" in="shadowOffsetOuter1" result="shadowBlurOuter1"></feGaussianBlur>
+            <feColorMatrix values="0 0 0 0 1   0 0 0 0 1   0 0 0 0 1  0 0 0 0.516543515 0" type="matrix" in="shadowBlurOuter1"></feColorMatrix>
+        </filter>
+        <polygon id="path-13" points="792.75113 41.3365047 789.518311 43.0360981 790.135724 39.4363014 787.520319 36.8869112 791.13472 36.3617079 792.75113 33.0865047 794.367539 36.3617079 797.98194 36.8869112 795.366535 39.4363014 795.983948 43.0360981"></polygon>
+        <filter x="-178.9%" y="-184.4%" width="457.8%" height="447.4%" filterUnits="objectBoundingBox" id="filter-14">
+            <feMorphology radius="1.5" operator="dilate" in="SourceAlpha" result="shadowSpreadOuter1"></feMorphology>
+            <feOffset dx="0" dy="0" in="shadowSpreadOuter1" result="shadowOffsetOuter1"></feOffset>
+            <feGaussianBlur stdDeviation="4" in="shadowOffsetOuter1" result="shadowBlurOuter1"></feGaussianBlur>
+            <feColorMatrix values="0 0 0 0 1   0 0 0 0 1   0 0 0 0 1  0 0 0 0.516543515 0" type="matrix" in="shadowBlurOuter1"></feColorMatrix>
+        </filter>
+        <polygon id="path-15" points="742.75113 138.336505 739.518311 140.036098 740.135724 136.436301 737.520319 133.886911 741.13472 133.361708 742.75113 130.086505 744.367539 133.361708 747.98194 133.886911 745.366535 136.436301 745.983948 140.036098"></polygon>
+        <filter x="-178.9%" y="-184.4%" width="457.8%" height="447.4%" filterUnits="objectBoundingBox" id="filter-16">
+            <feMorphology radius="1.5" operator="dilate" in="SourceAlpha" result="shadowSpreadOuter1"></feMorphology>
+            <feOffset dx="0" dy="0" in="shadowSpreadOuter1" result="shadowOffsetOuter1"></feOffset>
+            <feGaussianBlur stdDeviation="4" in="shadowOffsetOuter1" result="shadowBlurOuter1"></feGaussianBlur>
+            <feColorMatrix values="0 0 0 0 1   0 0 0 0 1   0 0 0 0 1  0 0 0 0.516543515 0" type="matrix" in="shadowBlurOuter1"></feColorMatrix>
+        </filter>
+        <polygon id="path-17" points="494.75113 170.336505 491.518311 172.036098 492.135724 168.436301 489.520319 165.886911 493.13472 165.361708 494.75113 162.086505 496.367539 165.361708 499.98194 165.886911 497.366535 168.436301 497.983948 172.036098"></polygon>
+        <filter x="-178.9%" y="-184.4%" width="457.8%" height="447.4%" filterUnits="objectBoundingBox" id="filter-18">
+            <feMorphology radius="1.5" operator="dilate" in="SourceAlpha" result="shadowSpreadOuter1"></feMorphology>
+            <feOffset dx="0" dy="0" in="shadowSpreadOuter1" result="shadowOffsetOuter1"></feOffset>
+            <feGaussianBlur stdDeviation="4" in="shadowOffsetOuter1" result="shadowBlurOuter1"></feGaussianBlur>
+            <feColorMatrix values="0 0 0 0 1   0 0 0 0 1   0 0 0 0 1  0 0 0 0.516543515 0" type="matrix" in="shadowBlurOuter1"></feColorMatrix>
+        </filter>
+        <polygon id="path-19" points="210.75113 155.336505 207.518311 157.036098 208.135724 153.436301 205.520319 150.886911 209.13472 150.361708 210.75113 147.086505 212.367539 150.361708 215.98194 150.886911 213.366535 153.436301 213.983948 157.036098"></polygon>
+        <filter x="-178.9%" y="-184.4%" width="457.8%" height="447.4%" filterUnits="objectBoundingBox" id="filter-20">
+            <feMorphology radius="1.5" operator="dilate" in="SourceAlpha" result="shadowSpreadOuter1"></feMorphology>
+            <feOffset dx="0" dy="0" in="shadowSpreadOuter1" result="shadowOffsetOuter1"></feOffset>
+            <feGaussianBlur stdDeviation="4" in="shadowOffsetOuter1" result="shadowBlurOuter1"></feGaussianBlur>
+            <feColorMatrix values="0 0 0 0 1   0 0 0 0 1   0 0 0 0 1  0 0 0 0.516543515 0" type="matrix" in="shadowBlurOuter1"></feColorMatrix>
+        </filter>
+        <polygon id="path-21" points="216.75113 90.3365047 213.518311 92.0360981 214.135724 88.4363014 211.520319 85.8869112 215.13472 85.3617079 216.75113 82.0865047 218.367539 85.3617079 221.98194 85.8869112 219.366535 88.4363014 219.983948 92.0360981"></polygon>
+        <filter x="-178.9%" y="-184.4%" width="457.8%" height="447.4%" filterUnits="objectBoundingBox" id="filter-22">
+            <feMorphology radius="1.5" operator="dilate" in="SourceAlpha" result="shadowSpreadOuter1"></feMorphology>
+            <feOffset dx="0" dy="0" in="shadowSpreadOuter1" result="shadowOffsetOuter1"></feOffset>
+            <feGaussianBlur stdDeviation="4" in="shadowOffsetOuter1" result="shadowBlurOuter1"></feGaussianBlur>
+            <feColorMatrix values="0 0 0 0 1   0 0 0 0 1   0 0 0 0 1  0 0 0 0.516543515 0" type="matrix" in="shadowBlurOuter1"></feColorMatrix>
+        </filter>
+        <polygon id="path-23" points="55.7511295 154.336505 52.5183106 156.036098 53.1357241 152.436301 50.5203187 149.886911 54.1347201 149.361708 55.7511295 146.086505 57.367539 149.361708 60.9819404 149.886911 58.3665349 152.436301 58.9839484 156.036098"></polygon>
+        <filter x="-178.9%" y="-184.4%" width="457.8%" height="447.4%" filterUnits="objectBoundingBox" id="filter-24">
+            <feMorphology radius="1.5" operator="dilate" in="SourceAlpha" result="shadowSpreadOuter1"></feMorphology>
+            <feOffset dx="0" dy="0" in="shadowSpreadOuter1" result="shadowOffsetOuter1"></feOffset>
+            <feGaussianBlur stdDeviation="4" in="shadowOffsetOuter1" result="shadowBlurOuter1"></feGaussianBlur>
+            <feColorMatrix values="0 0 0 0 1   0 0 0 0 1   0 0 0 0 1  0 0 0 0.516543515 0" type="matrix" in="shadowBlurOuter1"></feColorMatrix>
+        </filter>
+        <polygon id="path-25" points="903.75113 96.3365047 900.518311 98.0360981 901.135724 94.4363014 898.520319 91.8869112 902.13472 91.3617079 903.75113 88.0865047 905.367539 91.3617079 908.98194 91.8869112 906.366535 94.4363014 906.983948 98.0360981"></polygon>
+        <filter x="-178.9%" y="-184.4%" width="457.8%" height="447.4%" filterUnits="objectBoundingBox" id="filter-26">
+            <feMorphology radius="1.5" operator="dilate" in="SourceAlpha" result="shadowSpreadOuter1"></feMorphology>
+            <feOffset dx="0" dy="0" in="shadowSpreadOuter1" result="shadowOffsetOuter1"></feOffset>
+            <feGaussianBlur stdDeviation="4" in="shadowOffsetOuter1" result="shadowBlurOuter1"></feGaussianBlur>
+            <feColorMatrix values="0 0 0 0 1   0 0 0 0 1   0 0 0 0 1  0 0 0 0.516543515 0" type="matrix" in="shadowBlurOuter1"></feColorMatrix>
+        </filter>
+    </defs>
+    <g id="Frame" stroke="none" fill="none" xlink:href="#path-1">
+        <rect id="Rectangle" fill="url(#linearGradient-2)" fill-rule="evenodd" x="0" y="0" width="940" height="940"></rect>
+        <g id="Oval" filter="url(#filter-5)">
+            <use fill="black" fill-opacity="1" filter="url(#filter-6)" xlink:href="#path-4"></use>
+            <use fill="url(#radialGradient-3)" fill-rule="evenodd" xlink:href="#path-4"></use>
+        </g>
+        <ellipse id="Oval-2" fill-opacity="0.634188565" fill="#FFFFFF" fill-rule="evenodd" cx="141" cy="388.5" rx="107" ry="75.5"></ellipse>
+        <ellipse id="Oval-2-Copy" fill-opacity="0.634188565" fill="#FFFFFF" fill-rule="evenodd" cx="194" cy="351.5" rx="107" ry="75.5"></ellipse>
+        <ellipse id="Oval-2-Copy-2" fill-opacity="0.634188565" fill="#FFFFFF" fill-rule="evenodd" cx="248" cy="388.5" rx="107" ry="75.5"></ellipse>
+        <ellipse id="Oval-2-Copy-3" fill-opacity="0.634188565" fill="#FFFFFF" fill-rule="evenodd" cx="203" cy="400.5" rx="107" ry="75.5"></ellipse>
+        <ellipse id="Oval-2-Copy-4" fill-opacity="0.634188565" fill="#FFFFFF" fill-rule="evenodd" cx="268" cy="407.5" rx="107" ry="75.5"></ellipse>
+        <ellipse id="Oval-2-Copy-5" fill-opacity="0.634188565" fill="#FFFFFF" fill-rule="evenodd" cx="268" cy="407.5" rx="107" ry="75.5"></ellipse>
+        <path d="M241,243 C310.012776,243 366.368043,285.010259 369.83131,337.841246 C383.080635,335.35906 397.46611,334 412.5,334 C478.498028,334 532,360.191342 532,392.5 C532,404.788938 524.259648,416.192859 511.035433,425.607123 C524.209976,438.154621 532,453.685399 532,470.5 C532,512.197499 484.094468,546 425,546 C401.125119,546 379.076561,540.48256 361.275609,531.156156 C339.314059,565.518126 295.039983,589 244,589 C188.295494,589 140.650071,561.030007 121.271232,521.470344 C108.843684,525.03527 95.2470137,527 81,527 C21.9055318,527 -26,493.197499 -26,451.5 C-26,409.802501 21.9055318,376 81,376 C95.5434435,376 109.409199,378.047339 122.04997,381.755838 C115.576315,369.838713 112,356.743114 112,343 C112,287.771525 169.755267,243 241,243 Z" id="Combined-Shape" fill-opacity="0.634188565" fill="#FFFFFF" fill-rule="evenodd"></path>
+        <ellipse id="Oval-2-Copy-7" fill-opacity="0.634188565" fill="#FFFFFF" fill-rule="evenodd" cx="355" cy="324.5" rx="107" ry="75.5"></ellipse>
+        <ellipse id="Oval-2-Copy-11" fill-opacity="0.634188565" fill="#FFFFFF" fill-rule="evenodd" cx="146" cy="285.5" rx="107" ry="75.5"></ellipse>
+        <ellipse id="Oval-2-Copy-18" fill-opacity="0.634188565" fill="#FFFFFF" fill-rule="evenodd" cx="48" cy="357.5" rx="107" ry="75.5"></ellipse>
+        <path d="M710,243 C769.094468,243 817,276.802501 817,318.5 C817,325.057912 815.815059,331.420542 813.588009,337.487105 C821.597691,337.164933 829.744251,337 838,337 C956.188936,337 1052,370.802501 1052,412.5 C1052,433.180947 1028.43125,451.919788 990.253051,465.555652 C1002.29853,474.996703 1009,485.472245 1009,496.5 C1009,538.197499 913.188936,572 795,572 C676.811064,572 581,538.197499 581,496.5 C581,484.696752 588.677127,473.526112 602.365795,463.575706 C577.767258,449.745256 562,428.421878 562,404.5 C562,378.674074 580.37712,355.876762 608.407673,342.263561 C604.899286,334.792124 603,326.802567 603,318.5 C603,276.802501 650.905532,243 710,243 Z" id="Combined-Shape" fill-opacity="0.634188565" fill="#FFFFFF" fill-rule="evenodd"></path>
+        <ellipse id="Oval-2-Copy-14" fill-opacity="0.634188565" fill="#FFFFFF" fill-rule="evenodd" cx="799" cy="407.5" rx="107" ry="75.5"></ellipse>
+        <ellipse id="Oval-2-Copy-15" fill-opacity="0.634188565" fill="#FFFFFF" fill-rule="evenodd" cx="679" cy="451.5" rx="107" ry="75.5"></ellipse>
+        <g id="Star" transform="translate(102.7511, 52.5865) rotate(-14) translate(-102.7511, -52.5865)">
+            <use fill="black" fill-opacity="1" filter="url(#filter-8)" xlink:href="#path-7"></use>
+            <use fill="#FFFFFF" fill-rule="evenodd" xlink:href="#path-7"></use>
+        </g>
+        <g id="Star-Copy" transform="translate(386.7511, 71.5865) rotate(44) translate(-386.7511, -71.5865)">
+            <use fill="black" fill-opacity="1" filter="url(#filter-10)" xlink:href="#path-9"></use>
+            <use fill="#FFFFFF" fill-rule="evenodd" xlink:href="#path-9"></use>
+        </g>
+        <g id="Star-Copy-2" transform="translate(618.7511, 87.5865) rotate(25) translate(-618.7511, -87.5865)">
+            <use fill="black" fill-opacity="1" filter="url(#filter-12)" xlink:href="#path-11"></use>
+            <use fill="#FFFFFF" fill-rule="evenodd" xlink:href="#path-11"></use>
+        </g>
+        <g id="Star-Copy-3" transform="translate(792.7511, 38.5865) rotate(10) translate(-792.7511, -38.5865)">
+            <use fill="black" fill-opacity="1" filter="url(#filter-14)" xlink:href="#path-13"></use>
+            <use fill="#FFFFFF" fill-rule="evenodd" xlink:href="#path-13"></use>
+        </g>
+        <g id="Star-Copy-4" transform="translate(742.7511, 135.5865) rotate(-14) translate(-742.7511, -135.5865)">
+            <use fill="black" fill-opacity="1" filter="url(#filter-16)" xlink:href="#path-15"></use>
+            <use fill="#FFFFFF" fill-rule="evenodd" xlink:href="#path-15"></use>
+        </g>
+        <g id="Star-Copy-5" transform="translate(494.7511, 167.5865) rotate(-38) translate(-494.7511, -167.5865)">
+            <use fill="black" fill-opacity="1" filter="url(#filter-18)" xlink:href="#path-17"></use>
+            <use fill="#FFFFFF" fill-rule="evenodd" xlink:href="#path-17"></use>
+        </g>
+        <g id="Star-Copy-6" transform="translate(210.7511, 152.5865) rotate(-57) translate(-210.7511, -152.5865)">
+            <use fill="black" fill-opacity="1" filter="url(#filter-20)" xlink:href="#path-19"></use>
+            <use fill="#FFFFFF" fill-rule="evenodd" xlink:href="#path-19"></use>
+        </g>
+        <g id="Star-Copy-7" transform="translate(216.7511, 87.5865) rotate(-140) translate(-216.7511, -87.5865)">
+            <use fill="black" fill-opacity="1" filter="url(#filter-22)" xlink:href="#path-21"></use>
+            <use fill="#FFFFFF" fill-rule="evenodd" xlink:href="#path-21"></use>
+        </g>
+        <g id="Star-Copy-8" transform="translate(55.7511, 151.5865) rotate(-151) translate(-55.7511, -151.5865)">
+            <use fill="black" fill-opacity="1" filter="url(#filter-24)" xlink:href="#path-23"></use>
+            <use fill="#FFFFFF" fill-rule="evenodd" xlink:href="#path-23"></use>
+        </g>
+        <g id="Star-Copy-9" transform="translate(903.7511, 93.5865) rotate(-134) translate(-903.7511, -93.5865)">
+            <use fill="black" fill-opacity="1" filter="url(#filter-26)" xlink:href="#path-25"></use>
+            <use fill="#FFFFFF" fill-rule="evenodd" xlink:href="#path-25"></use>
+        </g>
+    </g>
+</svg>

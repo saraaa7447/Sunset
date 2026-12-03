@@ -1,0 +1,14 @@
+# Local signing identity (keep out of repo; contains personal cert name)
+/.codesign-identity
+
+# Build outputs
+build/
+
+# Local Python runtime bundles and caches
+python/bundle/
+python/venv/
+python/.bundle-cache/
+python/.extract.*/
+__pycache__/
+*.pyc
+.DS_Store
