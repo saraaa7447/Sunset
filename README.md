@@ -1,3 +1,5 @@
+<img width="3000" height="1024" alt="Sunsetbanner" src="https://github.com/user-attachments/assets/176e4152-a779-4b1a-9188-3bd78076fd05" />
+
 # Sunset
 
 Sunset is a native macOS client for Bluesky, built with SwiftUI and AppKit. It signs in with a Bluesky handle and app password and talks to Bluesky through the official `atproto` Python SDK, so timelines, profiles, notifications, messages, lists, and moderation actions use live data.
@@ -88,6 +90,10 @@ Local **Blocked by** observations recorded from authoritative account details ap
 - Per-tab page, cursor, and navigation caches so switching panels feels instant.
 - Shared decoded-image cache across timelines, profiles, the media viewer, and screenshots.
 - A consistent interface that feels nicer and smoother to use than a web app.
+
+
+
+<img width="800" height="450" alt="a client too good" src="https://github.com/user-attachments/assets/03211841-c6a7-492a-bc57-3c9dc2dc6128" />
 
 ## Account and credential storage
 
