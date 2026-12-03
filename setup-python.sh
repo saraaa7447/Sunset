@@ -28,7 +28,7 @@ if [ ! -x "$VENV/bin/python3" ]; then
 fi
 
 "$VENV/bin/python3" -m pip install --upgrade pip
-"$VENV/bin/python3" -m pip install "atproto==0.0.75"
+"$VENV/bin/python3" -m pip install --upgrade -r "$ROOT/requirements.txt"
 
 echo
 echo "Python bridge environment ready."

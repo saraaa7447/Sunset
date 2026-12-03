@@ -3,13 +3,57 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")" && pwd)"
 BUILD_DIR="$ROOT/build"
-APP="$BUILD_DIR/Sunset.app"
 SDK="$(xcrun --sdk macosx --show-sdk-path)"
+HOST_ARCH="$(uname -m)"
+REQUESTED_ARCH="${SUNSET_ARCH:-native}"
 
-if [ "$(uname -m)" = "arm64" ]; then
-  TARGET="arm64-apple-macosx14.0"
+if [ "$REQUESTED_ARCH" = "all" ]; then
+  SUNSET_ARCH=arm64 "$0"
+  SUNSET_ARCH=x86_64 "$0"
+  exit 0
+fi
+
+if [ "$REQUESTED_ARCH" = "native" ]; then
+  TARGET_ARCH="$HOST_ARCH"
+  APP="$BUILD_DIR/Sunset.app"
 else
-  TARGET="x86_64-apple-macosx14.0"
+  TARGET_ARCH="$REQUESTED_ARCH"
+  APP="$BUILD_DIR/Sunset-$TARGET_ARCH.app"
+fi
+
+case "$TARGET_ARCH" in
+  arm64)
+    TARGET="arm64-apple-macosx14.0"
+    ;;
+  x86_64)
+    TARGET="x86_64-apple-macosx14.0"
+    ;;
+  *)
+    echo "error: unsupported architecture: $TARGET_ARCH" >&2
+    exit 1
+    ;;
+esac
+
+PY_BUNDLE_SRC="$ROOT/python/bundle-$TARGET_ARCH"
+if [ ! -d "$PY_BUNDLE_SRC" ] && [ "$TARGET_ARCH" = "$HOST_ARCH" ] && [ -d "$ROOT/python/bundle" ]; then
+  PY_BUNDLE_SRC="$ROOT/python/bundle"
+fi
+
+if [ -d "$PY_BUNDLE_SRC" ]; then
+  if [ ! -x "$PY_BUNDLE_SRC/bin/python3" ]; then
+    echo "error: Python runtime is missing bin/python3: $PY_BUNDLE_SRC" >&2
+    exit 1
+  fi
+  RUNTIME_INFO="$(file -bL "$PY_BUNDLE_SRC/bin/python3")"
+  if ! printf '%s' "$RUNTIME_INFO" | grep -q "$TARGET_ARCH"; then
+    echo "error: Python runtime at $PY_BUNDLE_SRC is not $TARGET_ARCH" >&2
+    echo "       Build it with SUNSET_ARCH=$TARGET_ARCH ./Sunset/bundle-python.sh" >&2
+    exit 1
+  fi
+elif [ "$REQUESTED_ARCH" != "native" ]; then
+  echo "error: no Python runtime for $TARGET_ARCH at $PY_BUNDLE_SRC" >&2
+  echo "       Build one with SUNSET_ARCH=$TARGET_ARCH ./Sunset/bundle-python.sh" >&2
+  exit 1
 fi
 
 rm -rf "$APP"
@@ -41,10 +85,9 @@ fi
 chmod +x "$APP/Contents/Resources/bridge.py"
 
 # Bundle a relocatable Python runtime for portable builds. Create it with
-# ./Sunset/bundle-python.sh; dev builds can still fall back to Sunset/python/venv.
-PY_BUNDLE_SRC="$ROOT/python/bundle"
+# ./Sunset/bundle-python.sh. Dev builds can still fall back to Sunset/python/venv.
 PY_BUNDLE_DST="$APP/Contents/Resources/python"
-if [ -x "$PY_BUNDLE_SRC/bin/python3" ] || [ -d "$PY_BUNDLE_SRC" ]; then
+if [ -d "$PY_BUNDLE_SRC" ]; then
   echo "Bundling Python runtime from $PY_BUNDLE_SRC"
   rm -rf "$PY_BUNDLE_DST"
   if command -v ditto >/dev/null 2>&1; then
@@ -54,6 +97,9 @@ if [ -x "$PY_BUNDLE_SRC/bin/python3" ] || [ -d "$PY_BUNDLE_SRC" ]; then
   fi
   chmod -R u+w "$PY_BUNDLE_DST"
   find "$PY_BUNDLE_DST/bin" -maxdepth 1 -type f -exec chmod +x {} + 2>/dev/null || true
+else
+  echo "note: no Python runtime for $TARGET_ARCH at $PY_BUNDLE_SRC"
+  echo "      Build one with ./Sunset/bundle-python.sh"
 fi
 
 # Prefer explicit env var, then a local gitignored file, then ad-hoc signing.

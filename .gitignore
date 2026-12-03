@@ -6,6 +6,7 @@ build/
 
 # Local Python runtime bundles and caches
 python/bundle/
+python/bundle-*/
 python/venv/
 python/.bundle-cache/
 python/.extract.*/

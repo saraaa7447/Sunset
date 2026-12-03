@@ -59,7 +59,7 @@ These packages are installed in the bundled Python environment.
 | wheel | 0.48.0 | MIT |
 | zstandard | 0.25.0 | BSD-3-Clause |
 
-The exact license files shipped in each package's metadata are in `Resources/Licenses/Python/`. This includes licenses for packages vendored by pip and setuptools.
+The exact license files shipped in each package's metadata are in `Resources/Licenses/Python/`. This includes licenses for packages vendored by pip and setuptools. The installed package set is pinned in `requirements.txt`.
 
 `certifi` is distributed under MPL-2.0. Sunset ships it unmodified. Its license text and source information are included with its package notice.
 

@@ -12,7 +12,7 @@ if [ ! -f "$SOURCE" ]; then
   exit 1
 fi
 
-# Allow an SVG source for convenience; qlmanage is available on every macOS
+# Allow an SVG source for convenience. qlmanage is available on every macOS
 # install and renders it at a useful resolution.
 if [[ "$SOURCE" == *.svg ]]; then
   qlmanage -t -s 1024 -o "$TMP" "$SOURCE" >/dev/null 2>&1

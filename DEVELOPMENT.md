@@ -24,7 +24,17 @@ open Sunset/build/Sunset.app
 SUNSET_PYTHON=/usr/local/bin/python3.13 ./Sunset/setup-python.sh
 ```
 
-`build.sh` bundles the runtime from `Sunset/python/bundle` into the app. It signs ad hoc by default. For a stable signing identity, set `CODESIGN_IDENTITY` or write the identity name to `Sunset/.codesign-identity`.
+`build.sh` builds the native architecture by default. It uses `Sunset/python/bundle-<arch>` when present and falls back to `Sunset/python/bundle`. It signs ad hoc by default. For a stable signing identity, set `CODESIGN_IDENTITY` or write the identity name to `Sunset/.codesign-identity`.
+
+For architecture-specific builds, create a runtime and build the app with the same `SUNSET_ARCH`:
+
+```bash
+SUNSET_ARCH=arm64 ./Sunset/bundle-python.sh
+SUNSET_ARCH=x86_64 ./Sunset/bundle-python.sh
+SUNSET_ARCH=all ./Sunset/build.sh
+```
+
+Explicit builds write `Sunset/build/Sunset-arm64.app` and `Sunset/build/Sunset-x86_64.app`. `bundle-python.sh` also accepts `all`. Cross builds fetch target wheels with pip, so those wheels must be available. `requirements.txt` pins the bundled Python package set.
 
 ## App icon
 
