@@ -306,7 +306,7 @@ struct SkeetRowView: View {
 
             if showsActions, skeet.author.handle != "blocked" {
                 SkeetActionRow(skeet: skeet)
-                    .padding(.top, 3)
+                    .padding(.top, 7)
                     .contentShape(Rectangle())
                     .onTapGesture { }
             }
@@ -315,7 +315,7 @@ struct SkeetRowView: View {
         }
         .padding(.horizontal, 20)
         .padding(.top, 10)
-        .padding(.bottom, 6)
+        .padding(.bottom, 5)
         .rowHoverBackground(isHovered)
         .contentShape(Rectangle())
         .onTapGesture {
