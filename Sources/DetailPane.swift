@@ -14,7 +14,9 @@ private enum DetailDestination {
 struct DetailPane: View {
     @EnvironmentObject private var store: AppStore
     @EnvironmentObject private var model: AppModel
+    @EnvironmentObject private var sidebarLayout: SidebarLayoutState
     @ObservedObject private var savedSearches = SavedSearchStore.shared
+    @AppStorage(DefaultsKey.showSidebar) private var showSidebar = true
 
     /// Layers kept alive behind the current screen. The timeline stays in the
     /// hierarchy so Back reveals the same scroll offset and images, no rebuild.
@@ -172,10 +174,26 @@ struct DetailPane: View {
         return model.windowTitle
     }
 
+    private var isShowingHomeRoot: Bool {
+        model.selectedPanel == .home
+            && model.selectedSkeet == nil
+            && model.selectedProfile == nil
+            && model.selectedListName == nil
+            && model.selectedProfileConnections == nil
+            && model.selectedAboutAccount == nil
+    }
+
+    private var toolbarLeadingSpacerWidth: CGFloat {
+        if model.selectedSkeet != nil {
+            // Place the Back button ~12pt inside the detail pane rather than
+            // adding the extra width that balances the trailing Home filter button.
+            return max(0, sidebarLayout.sidebarWidth - 91)
+        }
+        return max(0, sidebarLayout.sidebarWidth - 55)
+    }
+
     var body: some View {
         VStack(spacing: 0) {
-            DetailTitleBar(title: displayedTitle)
-
             ZStack {
                 ForEach(visitedPanels, id: \.self) { panel in
                     panelContent(panel)
@@ -214,7 +232,78 @@ struct DetailPane: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .clipped()
         }
+        .padding(.top, Theme.titleBarHeight)
         .background(Theme.contentBackground)
+        .toolbar {
+            #if compiler(>=6.2)
+            if #available(macOS 26.0, *) {
+                ToolbarItem(placement: .navigation) {
+                    if showSidebar {
+                        Color.clear
+                            .frame(width: toolbarLeadingSpacerWidth, height: 1)
+                            .allowsHitTesting(false)
+                    }
+                }
+                .sharedBackgroundVisibility(.hidden)
+            } else {
+                ToolbarItem(placement: .navigation) {
+                    if showSidebar {
+                        Color.clear
+                            .frame(width: toolbarLeadingSpacerWidth, height: 1)
+                            .allowsHitTesting(false)
+                    }
+                }
+            }
+            #else
+            ToolbarItem(placement: .navigation) {
+                if showSidebar {
+                    Color.clear
+                        .frame(width: toolbarLeadingSpacerWidth, height: 1)
+                        .allowsHitTesting(false)
+                }
+            }
+            #endif
+
+            if model.selectedSkeet != nil {
+                ToolbarItem(placement: .navigation) {
+                    Button {
+                        model.goBack()
+                    } label: {
+                        Label("Back", systemImage: "chevron.left")
+                    }
+                    .help("Go Back")
+                }
+            }
+
+            ToolbarItem(placement: .automatic) {
+                Spacer()
+            }
+
+            ToolbarItem(placement: .automatic) {
+                if isShowingHomeRoot {
+                    HomeFeedTabStrip(
+                        selection: $model.homeTimelineTab,
+                        savedSearches: savedSearches.searches,
+                        onRemoveSavedSearch: { search in
+                            if case .savedSearch(let id) = model.homeTimelineTab, id == search.id {
+                                model.homeTimelineTab = .forYou
+                            }
+                            savedSearches.remove(search)
+                        }
+                    )
+                }
+            }
+
+            ToolbarItem(placement: .automatic) {
+                Spacer()
+            }
+
+            ToolbarItem(placement: .primaryAction) {
+                if isShowingHomeRoot {
+                    TimelineFilterMenu(inToolbar: true)
+                }
+            }
+        }
         .overlay(alignment: .bottom) {
             if let toast = model.toast {
                 HStack(spacing: 10) {
@@ -309,24 +398,12 @@ struct DetailPane: View {
             return
         }
 
-        // The outgoing screen still renders from `renderedDestination`, so it
-        // slides out as last seen. The incoming screen is built after the slide.
-        withAnimation(.easeInOut(duration: 0.22)) {
+        // Transition directly to the incoming destination in a single smooth
+        // animation instead of sliding a placeholder and fading the real view in after.
+        withAnimation(.easeOut(duration: 0.2)) {
             pendingDestination = destination
             pendingKey = newKey
-            isTransitioning = true
-        }
-
-        transitionTask = Task { @MainActor in
-            do {
-                try await Task.sleep(for: .milliseconds(230))
-            } catch {
-                return
-            }
-            guard pendingKey == newKey else { return }
-            withAnimation(.easeOut(duration: 0.14)) {
-                finishPendingTransition()
-            }
+            finishPendingTransition()
         }
     }
 

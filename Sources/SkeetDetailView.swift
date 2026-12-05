@@ -142,8 +142,6 @@ struct SkeetDetailView: View {
         let replyCount = replies.count
 
         return VStack(spacing: 0) {
-            BackButtonRow { model.goBack() }
-
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
                     let ancestors = ancestorChain
@@ -185,19 +183,18 @@ struct SkeetDetailView: View {
                     Rectangle()
                         .fill(Theme.chromeSeparator)
                         .frame(height: 1)
-                        .padding(.top, 14)
 
                     HStack {
                         Text("Replies")
-                            .font(Theme.inter(17, weight: .bold))
+                            .font(Theme.inter(14.5, weight: .semibold))
                             .foregroundColor(Theme.textPrimary)
                         Spacer()
                         Text("\(replyCount)")
-                            .font(Theme.inter(13, weight: .medium))
+                            .font(Theme.inter(12.5, weight: .medium))
                             .foregroundColor(Theme.textSecondary)
                     }
                     .padding(.horizontal, 20)
-                    .padding(.top, 14)
+                    .padding(.top, 12)
                     .padding(.bottom, 4)
 
                     if replyCount == 0 {
@@ -280,7 +277,7 @@ struct SkeetDetailView: View {
                 Button {
                     model.openProfile(current.author)
                 } label: {
-                    AvatarView(account: current.author, size: 52)
+                    AvatarView(account: current.author, size: 44)
                 }
                 .buttonStyle(.plain)
                 .help("View @\(current.author.handle)")
@@ -291,17 +288,17 @@ struct SkeetDetailView: View {
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 4) {
                         Text(current.author.name)
-                            .font(Theme.inter(16, weight: .bold))
+                            .font(Theme.inter(14.5, weight: .semibold))
                             .shinigamiEyesNameColor(for: current.author.handle)
                             .shinigamiEyesMarkContextMenu(for: current.author)
                         if current.author.isVerified {
                             Image(systemName: "checkmark.seal.fill")
-                                .font(.system(size: 13))
+                                .font(.system(size: 12))
                                 .foregroundColor(Theme.accent)
                         }
                     }
                     Text("@\(current.author.handle)")
-                        .font(Theme.inter(14))
+                        .font(Theme.inter(13))
                         .foregroundColor(Theme.textSecondary)
                 }
 
@@ -320,9 +317,9 @@ struct SkeetDetailView: View {
 
             SkeetBodyText(
                 text: current.displayText,
-                font: Theme.inter(20),
+                font: Theme.inter(15.5),
                 color: Theme.textPrimary,
-                lineSpacing: 5,
+                lineSpacing: 3.5,
                 linkFacets: current.linkFacets
             )
             .textSelection(.enabled)
@@ -333,8 +330,8 @@ struct SkeetDetailView: View {
                     skeetID: current.statusID,
                     text: current.displayText,
                     sourceLanguageCode: current.languageCode,
-                    fontSize: 19,
-                    lineSpacing: 5,
+                    fontSize: 15,
+                    lineSpacing: 3.5,
                     allowsSelection: true,
                     onHide: { showTranslation = false }
                 )
@@ -449,12 +446,14 @@ struct SkeetDetailView: View {
             }
 
             if current.author.handle != "blocked" {
-                Rectangle()
-                    .fill(Theme.chromeSeparator)
-                    .frame(height: 1)
+                VStack(spacing: 0) {
+                    Rectangle()
+                        .fill(Theme.chromeSeparator)
+                        .frame(height: 1)
 
-                SkeetActionRow(skeet: current)
-                    .padding(.vertical, 2)
+                    SkeetActionRow(skeet: current)
+                        .padding(.vertical, 5)
+                }
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)

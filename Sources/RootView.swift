@@ -26,7 +26,6 @@ struct RootView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
             .id(themeColors.selected)
-            .background(Theme.contentBackground)
             .overlay(alignment: .leading) {
                 if showSidebar {
                     DividerHandle(maxWidth: maximumSidebar)

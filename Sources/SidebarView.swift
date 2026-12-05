@@ -14,11 +14,11 @@ struct SidebarView: View {
     var body: some View {
         VStack(spacing: 0) {
             SidebarHeader(isCompact: isCompact)
-                .frame(height: isCompact ? 72 : 88)
-                .padding(.top, Theme.titleBarHeight)
+                .frame(height: isCompact ? 56 : 58)
+                .padding(.top, Theme.titleBarHeight - 12)
 
             ScrollView(.vertical, showsIndicators: false) {
-                VStack(spacing: 2) {
+                VStack(spacing: 3) {
                     ForEach(Panel.allCases) { panel in
                         SidebarRow(
                             panel: panel,
@@ -34,14 +34,14 @@ struct SidebarView: View {
                         }
                     }
                 }
-                .padding(.horizontal, 8)
+                .padding(.horizontal, 10)
                 .padding(.top, 4)
             }
             .frame(maxHeight: .infinity)
 
             ComposeButton(isCompact: isCompact)
-                .padding(.horizontal, isCompact ? 14 : 16)
-                .padding(.bottom, 12)
+                .padding(.horizontal, isCompact ? 12 : 12)
+                .padding(.bottom, 14)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(SidebarVisualEffect())
@@ -74,25 +74,29 @@ private struct SidebarHeader: View {
                 showAccountSwitcher.toggle()
             } label: {
                 HStack(spacing: 10) {
-                    AvatarView(account: store.currentAccount, size: 48)
+                    AvatarView(account: store.currentAccount, size: 38)
 
                     if !isCompact {
-                        VStack(alignment: .leading, spacing: 2) {
+                        VStack(alignment: .leading, spacing: 1) {
                             Text(store.currentAccount.name)
-                                .font(Theme.inter(15, weight: .bold))
+                                .font(Theme.inter(14, weight: .semibold))
                                 .shinigamiEyesNameColor(for: store.currentAccount.handle)
                                 .lineLimit(1)
                             Text("@\(store.currentAccount.handle)")
-                                .font(Theme.inter(13))
+                                .font(Theme.inter(12))
                                 .foregroundColor(Theme.textSecondary)
                                 .lineLimit(1)
                         }
 
+                        Spacer(minLength: 4)
+
                         Image(systemName: "chevron.down")
-                            .font(.system(size: 9, weight: .bold))
+                            .font(.system(size: 9, weight: .semibold))
                             .foregroundColor(Theme.textSecondary)
                     }
                 }
+                .padding(.horizontal, isCompact ? 0 : 6)
+                .padding(.vertical, 6)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -123,14 +127,15 @@ private struct SidebarRow: View {
     var body: some View {
         Button(action: action) {
             ZStack {
-                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
                     .fill(backgroundColor)
 
-                HStack(spacing: 12) {
+                HStack(spacing: 10) {
                     ZStack(alignment: .topTrailing) {
                         Image(systemName: panel.icon)
-                            .font(.system(size: 18, weight: isSelected ? .semibold : .regular))
-                            .frame(width: 26, height: 26)
+                            .font(.system(size: 16, weight: isSelected ? .semibold : .regular))
+                            .foregroundColor(isSelected ? Theme.accent : Theme.textSecondary)
+                            .frame(width: 22, height: 22)
 
                         if isCompact && badge > 0 {
                             Text(badge > 99 ? "99+" : "\(badge)")
@@ -145,7 +150,8 @@ private struct SidebarRow: View {
 
                     if !isCompact {
                         Text(panel.title)
-                            .font(Theme.inter(15, weight: .medium))
+                            .font(Theme.inter(14, weight: isSelected ? .semibold : .medium))
+                            .foregroundColor(isSelected ? Theme.textPrimary : Theme.textPrimary.opacity(0.86))
                             .lineLimit(1)
 
                         Spacer(minLength: 0)
@@ -160,11 +166,10 @@ private struct SidebarRow: View {
                         }
                     }
                 }
-                .foregroundColor(isSelected ? Theme.accent : Theme.textPrimary)
                 .padding(.horizontal, isCompact ? 0 : 10)
                 .frame(maxWidth: .infinity, alignment: isCompact ? .center : .leading)
             }
-            .frame(height: 48)
+            .frame(height: 38)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -174,10 +179,10 @@ private struct SidebarRow: View {
 
     private var backgroundColor: Color {
         if isSelected {
-            return Theme.accent.opacity(0.14)
+            return Theme.textPrimary.opacity(0.11)
         }
         if isHovered {
-            return Theme.textPrimary.opacity(0.05)
+            return Theme.textPrimary.opacity(0.06)
         }
         return .clear
     }
@@ -194,17 +199,28 @@ private struct ComposeButton: View {
         } label: {
             if isCompact {
                 Image(systemName: "square.and.pencil")
-                    .font(.system(size: 18, weight: .bold))
+                    .font(.system(size: 16, weight: .semibold))
                     .foregroundColor(Theme.accentForeground)
-                    .frame(width: 48, height: 48)
-                    .background(Circle().fill(Theme.accent))
+                    .offset(x: -0.5, y: -1.5)
+                    .frame(width: 40, height: 40)
+                    .background(
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .fill(Theme.accent)
+                    )
             } else {
-                Text("Skeet")
-                    .font(Theme.inter(14, weight: .bold))
-                    .foregroundColor(Theme.accentForeground)
-                    .frame(maxWidth: .infinity)
-                    .frame(height: 48)
-                    .background(Capsule().fill(Theme.accent))
+                HStack(spacing: 6) {
+                    Image(systemName: "square.and.pencil")
+                        .font(.system(size: 13, weight: .semibold))
+                    Text("New Skeet")
+                        .font(Theme.inter(13, weight: .semibold))
+                }
+                .foregroundColor(Theme.accentForeground)
+                .frame(maxWidth: .infinity)
+                .frame(height: 36)
+                .background(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .fill(Theme.accent)
+                )
             }
         }
         .buttonStyle(.plain)

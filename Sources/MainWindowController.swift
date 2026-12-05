@@ -47,13 +47,16 @@ final class MainWindowController: NSObject, NSWindowDelegate {
 
         window.title = "Sunset"
         window.titlebarAppearsTransparent = true
-        window.titleVisibility = .visible
+        window.titleVisibility = .hidden
+        window.toolbarStyle = .unified
+        window.isOpaque = false
+        window.backgroundColor = .clear
         // Leave background drags to the sidebar divider. The window still
         // moves from its title bar.
         window.isMovableByWindowBackground = false
         window.isReleasedWhenClosed = false
         window.minSize = NSSize(width: 900, height: 600)
-        window.contentView = NSHostingView(rootView: rootView)
+        window.contentViewController = NSHostingController(rootView: rootView)
         window.delegate = self
         model.window = window
     }

@@ -147,6 +147,51 @@ struct PillSegmentedControl: View {
 }
 
 /// Shared by the Home timeline and its navigation placeholder so the switcher
+/// Segmented tab strip used inside the unified Finder-style toolbar on Home.
+struct HomeFeedTabStrip: View {
+    @Binding var selection: HomeTimelineTab
+    var savedSearches: [SavedSearch] = []
+    var onRemoveSavedSearch: ((SavedSearch) -> Void)? = nil
+
+    private struct TabItem: Identifiable {
+        let id: String
+        let title: String
+        let tab: HomeTimelineTab
+        let savedSearch: SavedSearch?
+    }
+
+    private var tabs: [TabItem] {
+        var items: [TabItem] = [
+            TabItem(id: "forYou", title: "Discover", tab: .forYou, savedSearch: nil),
+            TabItem(id: "following", title: "Following", tab: .following, savedSearch: nil)
+        ]
+        for search in savedSearches {
+            items.append(
+                TabItem(
+                    id: "saved-\(search.id.uuidString)",
+                    title: search.query,
+                    tab: .savedSearch(search.id),
+                    savedSearch: search
+                )
+            )
+        }
+        return items
+    }
+
+    var body: some View {
+        Picker("Timeline", selection: $selection) {
+            ForEach(tabs) { item in
+                Text(item.title)
+                    .tag(item.tab)
+            }
+        }
+        .pickerStyle(.segmented)
+        .labelsHidden()
+        .tint(Theme.accent)
+        .fixedSize()
+    }
+}
+
 /// looks the same from the first frame.
 struct HomeFeedHeader: View {
     @Binding var selection: HomeTimelineTab
@@ -182,21 +227,25 @@ struct HomeFeedHeader: View {
         HStack(spacing: 8) {
             GeometryReader { geo in
                 ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 0) {
+                    HStack(spacing: 4) {
                         ForEach(tabs) { item in
                             tabButton(item)
                         }
                     }
-                    .padding(.horizontal, 4)
+                    .padding(3)
+                    .background(
+                        RoundedRectangle(cornerRadius: 9, style: .continuous)
+                            .fill(Theme.textPrimary.opacity(0.06))
+                    )
                     .frame(minWidth: geo.size.width, alignment: .center)
                 }
             }
-            .frame(height: 38)
+            .frame(height: 34)
 
             TimelineFilterMenu()
         }
-        .padding(.horizontal, 16)
-        .padding(.top, 4)
+        .padding(.horizontal, 20)
+        .frame(height: Theme.titleBarHeight)
         .background(alignment: .bottom) {
             Rectangle()
                 .fill(Theme.chromeSeparator)
@@ -209,15 +258,17 @@ struct HomeFeedHeader: View {
         let selected = selection == item.tab
         HStack(spacing: 0) {
             Button {
-                selection = item.tab
+                withAnimation(.easeOut(duration: 0.15)) {
+                    selection = item.tab
+                }
             } label: {
                 Text(item.title)
-                    .font(Theme.inter(14, weight: selected ? .semibold : .regular))
+                    .font(Theme.inter(13, weight: selected ? .semibold : .medium))
                     .foregroundColor(selected ? Theme.textPrimary : Theme.textSecondary)
                     .lineLimit(1)
-                    .padding(.leading, 14)
-                    .padding(.trailing, item.savedSearch == nil ? 14 : 4)
-                    .frame(height: 38)
+                    .padding(.leading, 12)
+                    .padding(.trailing, item.savedSearch == nil ? 12 : 4)
+                    .frame(height: 28)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -229,19 +280,18 @@ struct HomeFeedHeader: View {
                     Image(systemName: "xmark")
                         .font(.system(size: 8, weight: .bold))
                         .foregroundColor(Theme.textSecondary)
-                        .frame(width: 18, height: 38)
+                        .frame(width: 18, height: 28)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .padding(.trailing, 8)
+                .padding(.trailing, 6)
                 .help("Remove saved search")
             }
         }
-        .overlay(alignment: .bottom) {
-            Rectangle()
-                .fill(selected ? Theme.accent : .clear)
-                .frame(height: 2)
-        }
+        .background(
+            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                .fill(selected ? Theme.textPrimary.opacity(0.12) : .clear)
+        )
     }
 }
 
@@ -261,8 +311,8 @@ struct BackButtonRow: View {
                         .font(Theme.inter(14, weight: .semibold))
                 }
                 .foregroundColor(Theme.accent.opacity(isHovered ? 0.65 : 1))
-                .padding(.horizontal, 12)
-                .frame(height: 44)
+                .padding(.horizontal, 16)
+                .frame(height: Theme.titleBarHeight)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -341,6 +391,10 @@ struct SensitiveMediaCover: View {
         .frame(width: width, height: height)
         .frame(maxWidth: width == nil ? .infinity : nil)
         .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .strokeBorder(Theme.surfaceBorder, lineWidth: 1)
+        )
         .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
     }
 }
@@ -468,6 +522,10 @@ struct MediaCardView: View {
         .frame(width: width, height: height)
         .frame(maxWidth: width == nil ? .infinity : nil)
         .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .strokeBorder(Theme.surfaceBorder, lineWidth: 1)
+        )
         .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
     }
 
