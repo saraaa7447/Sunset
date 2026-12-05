@@ -27,21 +27,16 @@ enum ATProtoConstants {
     static let unsupportedDMMedia = "Bluesky direct messages don’t support photo or video attachments."
     static let unsupportedLikesTab = "Bluesky only exposes your own liked skeets. You can’t view another account’s likes here."
 
-    static var sessionDir: URL {
-        FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent("Library/Application Support/\(appName)", isDirectory: true)
-    }
-
-    static var sessionFile: URL {
-        sessionDir.appendingPathComponent("session.json")
-    }
-
-    static var legacySessionFile: URL {
-        sessionDir.appendingPathComponent("cookies.json")
+    static var appSupportDir: URL {
+        let support = FileManager.default.urls(
+            for: .applicationSupportDirectory,
+            in: .userDomainMask
+        ).first ?? FileManager.default.homeDirectoryForCurrentUser
+        return support.appendingPathComponent(appName, isDirectory: true)
     }
 
     static var localBookmarksFile: URL {
-        sessionDir.appendingPathComponent("local_bookmarks.json")
+        appSupportDir.appendingPathComponent("local_bookmarks.json")
     }
 }
 
@@ -218,38 +213,33 @@ struct ATProtoSession: Sendable {
     }
 }
 
-// MARK: - Private File Storage Helpers
+// MARK: - Private Storage & Serialized Local Bookmarks
 
 enum ATProtoStorage {
-    static func ensureSessionDir() {
-        let dir = ATProtoConstants.sessionDir
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    static func ensureAppSupportDir() {
+        let dir = ATProtoConstants.appSupportDir
+        try? FileManager.default.createDirectory(
+            at: dir,
+            withIntermediateDirectories: true,
+            attributes: [.posixPermissions: 0o700]
+        )
         try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: dir.path)
     }
 
     static func writePrivateJSON(_ payload: Any, to url: URL) {
-        ensureSessionDir()
+        ensureAppSupportDir()
         guard let data = try? JSONSerialization.data(withJSONObject: payload, options: []) else { return }
-        let fd = open(url.path, O_WRONLY | O_CREAT | O_TRUNC, 0o600)
-        guard fd >= 0 else { return }
-        defer { close(fd) }
-        _ = data.withUnsafeBytes { rawBuffer in
-            if let base = rawBuffer.baseAddress {
-                return write(fd, base, rawBuffer.count)
-            }
-            return 0
+        do {
+            try data.write(to: url, options: .atomic)
+            try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+        } catch {
+            NSLog("Sunset: couldn’t write %@ (%@)", url.lastPathComponent, error.localizedDescription)
         }
-        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
     }
 
     static func readJSON(from url: URL) -> Any? {
         guard let data = try? Data(contentsOf: url) else { return nil }
         return try? JSONSerialization.jsonObject(with: data)
-    }
-
-    static func saveSessionString(_ sessionString: String) {
-        guard !sessionString.isEmpty else { return }
-        writePrivateJSON(["session": sessionString], to: ATProtoConstants.sessionFile)
     }
 
     static func sessionString(from value: Any?) -> String? {
@@ -267,9 +257,20 @@ enum ATProtoStorage {
         }
         return nil
     }
+}
 
-    static func loadLocalBookmarks() -> [String] {
-        let payload = readJSON(from: ATProtoConstants.localBookmarksFile)
+/// Serializes all reads and atomic read-modify-writes to `local_bookmarks.json`
+/// so concurrent actions can never truncate or corrupt local bookmarks.
+actor LocalBookmarkStore {
+    static let shared = LocalBookmarkStore()
+
+    private var cachedURIs: [String]?
+
+    private func loadIfNeeded() -> [String] {
+        if let cachedURIs {
+            return cachedURIs
+        }
+        let payload = ATProtoStorage.readJSON(from: ATProtoConstants.localBookmarksFile)
         let items: [Any]
         if let dict = payload as? [String: Any] {
             items = (dict["uris"] as? [Any]) ?? (dict["bookmarks"] as? [Any]) ?? []
@@ -278,17 +279,52 @@ enum ATProtoStorage {
         } else {
             items = []
         }
-        return items.compactMap { ($0 as? String).flatMap { $0.isEmpty ? nil : $0 } }
+        let normalized = Self.deduplicate(items.compactMap { $0 as? String })
+        cachedURIs = normalized
+        return normalized
     }
 
-    static func saveLocalBookmarks(_ uris: [String]) {
+    func uris() -> [String] {
+        loadIfNeeded()
+    }
+
+    func uriSet() -> Set<String> {
+        Set(loadIfNeeded())
+    }
+
+    func add(_ newURIs: [String]) {
+        var current = loadIfNeeded()
+        var changed = false
+        for uri in newURIs where !uri.isEmpty && !current.contains(uri) {
+            current.append(uri)
+            changed = true
+        }
+        guard changed else { return }
+        persist(current)
+    }
+
+    func remove(_ removable: Set<String>) {
+        guard !removable.isEmpty else { return }
+        let current = loadIfNeeded()
+        let filtered = current.filter { !removable.contains($0) }
+        guard filtered.count != current.count else { return }
+        persist(filtered)
+    }
+
+    private func persist(_ uris: [String]) {
+        let unique = Self.deduplicate(uris)
+        cachedURIs = unique
+        ATProtoStorage.writePrivateJSON(["uris": unique], to: ATProtoConstants.localBookmarksFile)
+    }
+
+    private static func deduplicate(_ uris: [String]) -> [String] {
         var unique: [String] = []
         var seen: Set<String> = []
         for uri in uris where !uri.isEmpty && !seen.contains(uri) {
             seen.insert(uri)
             unique.append(uri)
         }
-        writePrivateJSON(["uris": unique], to: ATProtoConstants.localBookmarksFile)
+        return unique
     }
 }
 
@@ -398,7 +434,13 @@ actor ATProtoClient {
     private let urlSession: URLSession
 
     init() {
-        let config = URLSessionConfiguration.default
+        // Ephemeral configuration with no URLCache or cookie storage so
+        // authenticated XRPC responses, bearer tokens, and DMs never touch disk.
+        let config = URLSessionConfiguration.ephemeral
+        config.urlCache = nil
+        config.requestCachePolicy = .reloadIgnoringLocalAndRemoteCacheData
+        config.httpCookieStorage = nil
+        config.httpShouldSetCookies = false
         config.timeoutIntervalForRequest = 45
         config.timeoutIntervalForResource = 75
         config.httpAdditionalHeaders = [
@@ -441,7 +483,7 @@ actor ATProtoClient {
         )
         let newSession = try parseSessionResponse(response, fallbackPDS: ATProtoConstants.defaultPDS)
         self.session = newSession
-        ATProtoStorage.saveSessionString(newSession.exportSessionString())
+        _ = SessionKeychain.saveSessionString(newSession.exportSessionString())
 
         let profile = try await xrpcGet(
             nsid: "app.bsky.actor.getProfile",
@@ -479,6 +521,7 @@ actor ATProtoClient {
         guard let active = self.session else {
             throw ATProtoError(statusCode: 401, message: "Your Bluesky session expired.")
         }
+        _ = SessionKeychain.saveSessionString(active.exportSessionString())
         return active
     }
 
@@ -486,9 +529,7 @@ actor ATProtoClient {
         if let session {
             return session
         }
-        let stored = ATProtoStorage.readJSON(from: ATProtoConstants.sessionFile)
-            ?? ATProtoStorage.readJSON(from: ATProtoConstants.legacySessionFile)
-        if let str = ATProtoStorage.sessionString(from: stored) {
+        if let str = SessionKeychain.loadSessionString() {
             return try await restore(sessionString: str)
         }
         throw ATProtoError(message: "No Sunset session is configured. Sign in with your handle and app password first.")
@@ -517,7 +558,7 @@ actor ATProtoClient {
             )
             let refreshed = try parseSessionResponse(response, fallbackPDS: current.pdsEndpoint)
             self.session = refreshed
-            ATProtoStorage.saveSessionString(refreshed.exportSessionString())
+            _ = SessionKeychain.saveSessionString(refreshed.exportSessionString())
             isRefreshing = false
             let waiters = refreshWaiters
             refreshWaiters.removeAll()

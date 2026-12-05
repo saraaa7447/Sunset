@@ -61,11 +61,9 @@ final class SystemNotificationController: NSObject, ObservableObject {
                 forKey: Self.seenNotificationIDsKey
             ) ?? []
         )
-        self.seenDMMessageIDs = Set(
-            UserDefaults.standard.stringArray(
-                forKey: Self.seenDMMessageIDsKey
-            ) ?? []
-        )
+        // Keep seen DM message IDs strictly in memory and scrub any legacy UserDefaults entry.
+        self.seenDMMessageIDs = []
+        UserDefaults.standard.removeObject(forKey: Self.seenDMMessageIDsKey)
         super.init()
 
         badgeCancellables = [
@@ -346,10 +344,6 @@ final class SystemNotificationController: NSObject, ObservableObject {
         if seenDMMessageIDs.count > 2_000 {
             seenDMMessageIDs = Set(seenDMMessageIDs.prefix(2_000))
         }
-        UserDefaults.standard.set(
-            Array(seenDMMessageIDs),
-            forKey: Self.seenDMMessageIDsKey
-        )
     }
 
     private func updateDockBadge() {

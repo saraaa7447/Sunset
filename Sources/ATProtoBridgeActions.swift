@@ -17,7 +17,7 @@ extension ATProtoBridge {
         let requestedFilter = ATProtoSerializers.notificationFilterName(params)
         let fetchCount = requestedFilter == "all" ? count : ATProtoConstants.maxPageSize
         let viewer = await viewerDID()
-        let bookmarks = bookmarkedURIs()
+        let bookmarks = await bookmarkedURIs()
 
         let response = try await client.xrpcGet(
             nsid: "app.bsky.notification.getGroupedNotifications",
@@ -168,7 +168,7 @@ extension ATProtoBridge {
         let requestedFilter = ATProtoSerializers.notificationFilterName(params)
         let fetchCount = requestedFilter == "all" ? count : ATProtoConstants.maxPageSize
         let viewer = await viewerDID()
-        let bookmarks = bookmarkedURIs()
+        let bookmarks = await bookmarkedURIs()
 
         let response = try await client.xrpcGet(
             nsid: "app.bsky.notification.listNotifications",
@@ -660,12 +660,8 @@ extension ATProtoBridge {
         } catch let err as ATProtoError where err.isMethodNotFound {
             serverOK = false
         }
-        var bookmarks = ATProtoStorage.loadLocalBookmarks()
         let reference = ATProtoHelpers.statusID(uri: uri, cid: cid)
-        for val in [uri, reference] where !bookmarks.contains(val) {
-            bookmarks.append(val)
-        }
-        ATProtoStorage.saveLocalBookmarks(bookmarks)
+        await LocalBookmarkStore.shared.add([uri, reference])
         return ["ok": true, "used_server": serverOK, "status_id": reference]
     }
 
@@ -683,11 +679,10 @@ extension ATProtoBridge {
         } catch let err as ATProtoError where err.isMethodNotFound {
             serverOK = false
         }
-        let bookmarks = ATProtoStorage.loadLocalBookmarks()
         let reference = ATProtoHelpers.statusID(uri: uri, cid: cid)
         var removable: Set<String> = [uri, reference]
         if let cid { removable.insert("\(uri)|\(cid)") }
-        ATProtoStorage.saveLocalBookmarks(bookmarks.filter { !removable.contains($0) })
+        await LocalBookmarkStore.shared.remove(removable)
         return ["ok": true, "used_server": serverOK]
     }
 
@@ -972,7 +967,8 @@ extension ATProtoBridge {
         let viewer = await viewerDID()
         let skeet: [String: Any]
         if let skeeted {
-            skeet = ATProtoSerializers.serializeSkeet(skeeted, viewerDID: viewer, bookmarkedURIs: bookmarkedURIs())
+            let bookmarks = await bookmarkedURIs()
+            skeet = ATProtoSerializers.serializeSkeet(skeeted, viewerDID: viewer, bookmarkedURIs: bookmarks)
         } else {
             skeet = [
                 "id": uri,

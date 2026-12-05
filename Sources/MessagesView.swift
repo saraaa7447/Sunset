@@ -158,54 +158,19 @@ struct MessagesView: View {
         scrollSaveTask?.cancel()
         restoredConversationID = nil
         visibleConversationID = nil
-        guard let saved = ScrollPositionStore.lastVisible(
-            accountID: store.currentAccount.id,
-            scope: model.scrollScope,
-            feed: "conversations"
-        ) else {
-            return
-        }
-        restoredConversationID = saved
-        restoreScrollIfPossible()
+        ScrollPositionStore.clearConversations()
     }
 
     private func restoreScrollIfPossible() {
-        guard visibleConversationID == nil,
-              let restoredConversationID,
-              store.conversations.contains(where: { $0.id == restoredConversationID }) else {
-            return
-        }
-        visibleConversationID = restoredConversationID
-        self.restoredConversationID = nil
+        restoredConversationID = nil
     }
 
     private func scheduleScrollSave(_ conversationID: String?) {
-        guard let conversationID else { return }
         scrollSaveTask?.cancel()
-        scrollSaveTask = Task { @MainActor in
-            do {
-                try await Task.sleep(nanoseconds: 900_000_000)
-            } catch {
-                return
-            }
-            guard !Task.isCancelled else { return }
-            ScrollPositionStore.setLastVisible(
-                accountID: store.currentAccount.id,
-                scope: model.scrollScope,
-                feed: "conversations",
-                itemID: conversationID
-            )
-        }
     }
 
     private func saveScrollPosition(_ conversationID: String?) {
-        guard let conversationID else { return }
-        ScrollPositionStore.setLastVisible(
-            accountID: store.currentAccount.id,
-            scope: model.scrollScope,
-            feed: "conversations",
-            itemID: conversationID
-        )
+        // DM conversation IDs are intentionally never persisted to disk.
     }
 
     private var emptyState: some View {
