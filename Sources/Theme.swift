@@ -90,27 +90,39 @@ enum Theme {
     static let reskeetColor = Color(hex: 0x10B981)
     static var bookmarkColor: Color { accent }
 
-    /// The title bar is transparent and content extends under it. Every column
-    /// adds this inset so the traffic lights and title stay clear.
-    static let titleBarHeight: CGFloat = 28
+    /// The title bar uses Finder's unified toolbar height (52pt) so traffic
+    /// lights sit inset cleanly inside the sidebar header.
+    static let titleBarHeight: CGFloat = 52
 
-    static let sidebarCompactWidth: CGFloat = 76
-    static let sidebarDefaultWidth: CGFloat = 284
-    static let sidebarMinExpandedWidth: CGFloat = 220
-    static let sidebarMaxWidth: CGFloat = 300
+    static let sidebarCompactWidth: CGFloat = 88
+    static let sidebarDefaultWidth: CGFloat = 236
+    static let sidebarMinExpandedWidth: CGFloat = 204
+    static let sidebarMaxWidth: CGFloat = 268
     static let minimumDetailWidth: CGFloat = 420
 
     static let chromeSeparator = Color(nsColor: NSColor(name: nil) { appearance in
         let isDark = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-        return NSColor(hex: isDark ? 0x2C2C2E : 0xD9D9D9)
+        return NSColor(hex: isDark ? 0x26282C : 0xE2E4E8)
+    })
+
+    static let surfaceBorder = Color(nsColor: NSColor(name: nil) { appearance in
+        let isDark = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        return isDark
+            ? NSColor.white.withAlphaComponent(0.10)
+            : NSColor.black.withAlphaComponent(0.08)
     })
 
     static let contentBackgroundNSColor = NSColor(name: nil) { appearance in
         let isDark = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-        return NSColor(hex: isDark ? 0x000000 : 0xFFFFFF)
+        return NSColor(hex: isDark ? 0x141518 : 0xFFFFFF)
     }
 
     static let contentBackground = Color(nsColor: contentBackgroundNSColor)
+
+    static let sidebarDarkOverlay = Color(nsColor: NSColor(name: nil) { appearance in
+        let isDark = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        return isDark ? NSColor(hex: 0x0C0D10).withAlphaComponent(0.45) : .clear
+    })
 
     static let textPrimary = Color(nsColor: .labelColor)
     static let textSecondary = Color(nsColor: .secondaryLabelColor)
