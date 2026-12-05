@@ -13,40 +13,47 @@ Build, architecture, and smoke-test notes for Sunset. The app signs in with a Bl
 From the repository root:
 
 ```bash
-./Sunset/setup-python.sh
-./Sunset/build.sh
-open Sunset/build/Sunset.app
+./setup-python.sh
+./build.sh
+open build/Sunset.app
 ```
 
-`setup-python.sh` creates `Sunset/python/venv` and installs `atproto==0.0.75`. Set `SUNSET_PYTHON` to use another interpreter:
+`setup-python.sh` creates `python/venv` and installs `atproto==0.0.75`. Set `SUNSET_PYTHON` to use another interpreter:
 
 ```bash
-SUNSET_PYTHON=/usr/local/bin/python3.13 ./Sunset/setup-python.sh
+SUNSET_PYTHON=/usr/local/bin/python3.13 ./setup-python.sh
 ```
 
-`build.sh` builds the native architecture by default. It uses `Sunset/python/bundle-<arch>` when present and falls back to `Sunset/python/bundle`. It signs ad hoc by default. For a stable signing identity, set `CODESIGN_IDENTITY` or write the identity name to `Sunset/.codesign-identity`.
+`build.sh` builds the native architecture in `debug` configuration by default. Pass `--release` (or `SUNSET_CONFIGURATION=release`) for an optimized build and `--zip` to package a distributable `.zip` archive. It uses `python/bundle-<arch>` when present and falls back to `python/bundle`. It signs ad hoc by default. For a stable signing identity, set `CODESIGN_IDENTITY` or write the identity name to `.codesign-identity`.
 
-For architecture-specific builds, create a runtime and build the app with the same `SUNSET_ARCH`:
+For architecture-specific portable builds, create a runtime and build the app with the same target architecture:
 
 ```bash
-SUNSET_ARCH=arm64 ./Sunset/bundle-python.sh
-SUNSET_ARCH=x86_64 ./Sunset/bundle-python.sh
-SUNSET_ARCH=all ./Sunset/build.sh
+./bundle-python.sh --arch arm64
+./bundle-python.sh --arch x86_64
+./build.sh --arch all --release --zip
 ```
 
-Explicit builds write `Sunset/build/Sunset-arm64.app` and `Sunset/build/Sunset-x86_64.app`. `bundle-python.sh` also accepts `all`. Cross builds fetch target wheels with pip, so those wheels must be available. `requirements.txt` pins the bundled Python package set.
+Explicit builds write `build/Sunset-arm64.app` and `build/Sunset-x86_64.app` (and matching `.zip` archives when `--zip` is passed). Both `bundle-python.sh` and `build.sh` also accept `SUNSET_ARCH=arm64|x86_64|all`. Cross builds fetch target wheels with pip, so those wheels must be available. `requirements.txt` pins the bundled Python package set.
 
 ## App icon
 
-`make-icon.sh` draws `sunset.png` into Apple's macOS icon grid, builds `Resources/AppIcon.icns`, and writes `Resources/AppLogo.png`. It also copies `sunset.svg` to `Resources/SunsetLogo.svg`.
+`make-icon.sh` draws a PNG or SVG source (defaulting to `Resources/SunsetLogo.svg`) into Apple's macOS icon grid, builds `Resources/AppIcon.icns`, and writes `Resources/AppLogo.png`.
 
 ```bash
-./Sunset/make-icon.sh
+./make-icon.sh
 ```
 
 ## Licensing
 
-Sunset is intended to be distributed under AGPL-3.0. The full license text goes in `Sunset/LICENSE`. Third-party attribution lives in `THIRD_PARTY_NOTICES.md`, with the full texts under `Resources/Licenses/`. `build.sh` copies the notices and `LICENSE` into the app when present.
+Sunset is intended to be distributed under AGPL-3.0. The full license text goes in `LICENSE`. Third-party attribution lives in `THIRD_PARTY_NOTICES.md`, with the full texts under `Resources/Licenses/`. `build.sh` copies the notices and `LICENSE` into the app when present.
+
+## Continuous integration
+
+GitHub Actions workflows live in `.github/workflows/`:
+
+- `ci.yml` lints the shell scripts, `Resources/bridge.py`, and `Resources/Info.plist`, then builds, signs, verifies, and uploads `arm64` and `x86_64` `.zip` artifacts on pushes to `main` and pull requests.
+- `release.yml` builds release `arm64` and `x86_64` archives with `SHA256SUMS.txt` and publishes them to a GitHub Release when a `v*` tag is pushed.
 
 ## Signing in
 
@@ -130,7 +137,7 @@ Skeet identifiers use `status_id = at://uri|cid`. Link facets are serialized as 
 
 ## Smoke test
 
-Run these after `./Sunset/setup-python.sh` and `./Sunset/build.sh`.
+Run these after `./setup-python.sh` and `./build.sh`.
 
 ### Sign-in and accounts
 

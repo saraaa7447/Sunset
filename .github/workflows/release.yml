@@ -1,0 +1,116 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. v0.2.1)"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build (${{ matrix.arch }})
+    runs-on: macos-15
+    strategy:
+      fail-fast: false
+      matrix:
+        arch:
+          - arm64
+          - x86_64
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Determine release tag
+        id: meta
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            TAG="${{ inputs.tag }}"
+          else
+            TAG="${GITHUB_REF_NAME}"
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+
+      - name: Cache Python standalone archive
+        uses: actions/cache@v4
+        with:
+          path: python/.bundle-cache
+          key: pbs-${{ runner.os }}-${{ matrix.arch }}-${{ hashFiles('bundle-python.sh') }}
+          restore-keys: |
+            pbs-${{ runner.os }}-${{ matrix.arch }}-
+
+      - name: Bundle Python runtime
+        run: ./bundle-python.sh --arch "${{ matrix.arch }}"
+
+      - name: Build Sunset.app
+        run: ./build.sh --arch "${{ matrix.arch }}" --release --zip
+
+      - name: Verify app bundle
+        run: |
+          set -euo pipefail
+          APP="build/Sunset-${{ matrix.arch }}.app"
+          codesign --verify --deep --strict --verbose=2 "$APP"
+          test "$(lipo -archs "$APP/Contents/MacOS/Sunset")" = "${{ matrix.arch }}"
+          file -bL "$APP/Contents/Resources/python/bin/python3" | grep -q "${{ matrix.arch }}"
+
+      - name: Stage release archive
+        run: |
+          mkdir -p dist
+          mv "build/Sunset-${{ matrix.arch }}.zip" "dist/Sunset-${{ steps.meta.outputs.tag }}-macos-${{ matrix.arch }}.zip"
+
+      - name: Upload release artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Sunset-release-${{ matrix.arch }}
+          path: dist/Sunset-${{ steps.meta.outputs.tag }}-macos-${{ matrix.arch }}.zip
+          retention-days: 7
+
+  publish:
+    name: Publish GitHub Release
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Determine release tag
+        id: meta
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            TAG="${{ inputs.tag }}"
+          else
+            TAG="${GITHUB_REF_NAME}"
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+
+      - name: Download release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Generate checksums
+        working-directory: dist
+        run: |
+          sha256sum *.zip > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.meta.outputs.tag }}
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/* --clobber
+          else
+            gh release create "$TAG" dist/* \
+              --title "Sunset $TAG" \
+              --generate-notes
+          fi

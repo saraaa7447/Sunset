@@ -4,6 +4,37 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")" && pwd)"
 VENV="$ROOT/python/venv"
 
+die() {
+  echo "error: $*" >&2
+  exit 1
+}
+
+usage() {
+  cat <<'EOF'
+Usage: ./setup-python.sh [options]
+
+Create a local development Python virtualenv at python/venv and install requirements.txt.
+
+Options:
+  -h, --help  Show this help message
+
+Environment variables:
+  SUNSET_PYTHON  Path to a specific Python 3 interpreter
+EOF
+}
+
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    -h|--help)
+      usage
+      exit 0
+      ;;
+    *)
+      die "unknown option: $1 (run with --help for usage)"
+      ;;
+  esac
+done
+
 # atproto supports a wide range of Python versions. Prefer a stable 3.12/3.13
 # interpreter, but fall back to the system python3 if that is what is available.
 PYTHON_BIN="${SUNSET_PYTHON:-}"
@@ -16,10 +47,7 @@ if [ -z "$PYTHON_BIN" ]; then
   done
 fi
 
-if [ -z "$PYTHON_BIN" ]; then
-  echo "error: no Python 3 interpreter found" >&2
-  exit 1
-fi
+[ -n "$PYTHON_BIN" ] || die "no Python 3 interpreter found"
 
 if [ ! -x "$VENV/bin/python3" ]; then
   echo "Creating Python venv at $VENV with $PYTHON_BIN"
@@ -32,4 +60,4 @@ fi
 
 echo
 echo "Python bridge environment ready."
-echo "Run ./Sunset/build.sh, open the app, and sign in with your Bluesky handle and app password."
+echo "Run ./build.sh, open build/Sunset.app, and sign in with your Bluesky handle and app password."

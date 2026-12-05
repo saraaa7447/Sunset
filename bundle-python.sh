@@ -6,8 +6,7 @@ set -euo pipefail
 # dev Python or atproto install.
 #
 # Uses python-build-standalone (astral-sh/python-build-standalone) install_only
-# archives. Set SUNSET_ARCH to arm64, x86_64, or all. The default is the native
-# architecture. Override the download URL with SUNSET_PBS_URL if needed.
+# archives.
 
 ROOT="$(cd "$(dirname "$0")" && pwd)"
 CACHE_DIR="$ROOT/python/.bundle-cache"
@@ -15,9 +14,53 @@ HOST_ARCH="$(uname -m)"
 REQUESTED_ARCH="${SUNSET_ARCH:-native}"
 REQUIREMENTS="$ROOT/requirements.txt"
 
+# Pinned python-build-standalone release and CPython version.
+# Override the download URL with SUNSET_PBS_URL if needed.
+PYTHON_MAJOR_MINOR="3.13"
+PYTHON_VERSION="3.13.2"
+PYTHON_ABI="cp313"
+PBS_RELEASE="20250212"
+
+die() {
+  echo "error: $*" >&2
+  exit 1
+}
+
+usage() {
+  cat <<'EOF'
+Usage: ./bundle-python.sh [options]
+
+Download and prepare a relocatable Python runtime for bundling inside Sunset.app.
+
+Options:
+  --arch <native|arm64|x86_64|all>  Target architecture (default: native; env: SUNSET_ARCH)
+  -h, --help                        Show this help message
+
+Environment variables:
+  SUNSET_PBS_URL                    Override the python-build-standalone archive URL
+EOF
+}
+
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --arch)
+      [ "$#" -ge 2 ] || die "--arch requires a value"
+      REQUESTED_ARCH="$2"
+      shift 2
+      ;;
+    -h|--help)
+      usage
+      exit 0
+      ;;
+    *)
+      die "unknown option: $1 (run with --help for usage)"
+      ;;
+  esac
+done
+
 if [ "$REQUESTED_ARCH" = "all" ]; then
-  SUNSET_ARCH=arm64 "$0"
-  SUNSET_ARCH=x86_64 "$0"
+  "$0" --arch arm64
+  "$0" --arch x86_64
   exit 0
 fi
 
@@ -39,19 +82,13 @@ case "$TARGET_ARCH" in
     PIP_PLATFORM="macosx_10_13_x86_64"
     ;;
   *)
-    echo "error: unsupported architecture: $TARGET_ARCH" >&2
-    exit 1
+    die "unsupported architecture: $TARGET_ARCH"
     ;;
 esac
 
-if [ ! -f "$REQUIREMENTS" ]; then
-  echo "error: requirements file not found: $REQUIREMENTS" >&2
-  exit 1
-fi
+[ -f "$REQUIREMENTS" ] || die "requirements file not found: $REQUIREMENTS"
 
-# Pinned python-build-standalone release and CPython version.
-# Override with SUNSET_PBS_URL for a different release, arch, or Python version.
-DEFAULT_PBS_URL="https://github.com/astral-sh/python-build-standalone/releases/download/20250212/cpython-3.13.2%2B20250212-${PBS_TRIPLE}-install_only_stripped.tar.gz"
+DEFAULT_PBS_URL="https://github.com/astral-sh/python-build-standalone/releases/download/${PBS_RELEASE}/cpython-${PYTHON_VERSION}%2B${PBS_RELEASE}-${PBS_TRIPLE}-install_only_stripped.tar.gz"
 PBS_URL="${SUNSET_PBS_URL:-$DEFAULT_PBS_URL}"
 
 ARCHIVE_NAME="$(basename "${PBS_URL%%\?*}")"
@@ -63,6 +100,7 @@ if [ ! -f "$ARCHIVE_PATH" ]; then
   echo "Downloading Python runtime:"
   echo "  $PBS_URL"
   TMP_ARCHIVE="$ARCHIVE_PATH.tmp"
+  rm -f "$TMP_ARCHIVE"
   curl -fL --retry 3 --retry-delay 2 -o "$TMP_ARCHIVE" "$PBS_URL"
   mv "$TMP_ARCHIVE" "$ARCHIVE_PATH"
 else
@@ -74,7 +112,11 @@ rm -rf "$BUNDLE_DIR"
 mkdir -p "$ROOT/python"
 
 EXTRACT_DIR="$(mktemp -d "$ROOT/python/.extract.XXXXXX")"
-cleanup_extract() { rm -rf "$EXTRACT_DIR"; }
+cleanup_extract() {
+  if [ -n "${EXTRACT_DIR:-}" ] && [ -d "$EXTRACT_DIR" ]; then
+    rm -rf "$EXTRACT_DIR"
+  fi
+}
 trap cleanup_extract EXIT
 
 tar -xzf "$ARCHIVE_PATH" -C "$EXTRACT_DIR"
@@ -87,27 +129,38 @@ if [ ! -d "$EXTRACT_DIR/python" ]; then
 fi
 
 mv "$EXTRACT_DIR/python" "$BUNDLE_DIR"
-trap - EXIT
 cleanup_extract
+EXTRACT_DIR=""
 
 PYTHON_BIN=""
-for candidate in "$BUNDLE_DIR/bin/python3" "$BUNDLE_DIR/bin/python3.13" "$BUNDLE_DIR/bin/python3.12" "$BUNDLE_DIR/bin/python3.14"; do
+for candidate in \
+  "$BUNDLE_DIR/bin/python3" \
+  "$BUNDLE_DIR/bin/python${PYTHON_MAJOR_MINOR}" \
+  "$BUNDLE_DIR/bin/python3.13" \
+  "$BUNDLE_DIR/bin/python3.12" \
+  "$BUNDLE_DIR/bin/python3.14"; do
   if [ -x "$candidate" ]; then
     PYTHON_BIN="$candidate"
     break
   fi
 done
 
-if [ -z "$PYTHON_BIN" ]; then
-  echo "error: bundled python3 executable not found in $BUNDLE_DIR/bin" >&2
-  exit 1
+[ -n "$PYTHON_BIN" ] || die "bundled python3 executable not found in $BUNDLE_DIR/bin"
+
+if ! file -bL "$PYTHON_BIN" | grep -q "$TARGET_ARCH"; then
+  die "extracted Python binary does not match $TARGET_ARCH: $PYTHON_BIN"
 fi
 
-SITE_PACKAGES="$BUNDLE_DIR/lib/python3.13/site-packages"
+SITE_PACKAGES="$BUNDLE_DIR/lib/python${PYTHON_MAJOR_MINOR}/site-packages"
 if [ ! -d "$SITE_PACKAGES" ]; then
-  echo "error: site-packages not found in $BUNDLE_DIR" >&2
-  exit 1
+  for dir in "$BUNDLE_DIR"/lib/python3.*/site-packages; do
+    if [ -d "$dir" ]; then
+      SITE_PACKAGES="$dir"
+      break
+    fi
+  done
 fi
+[ -d "$SITE_PACKAGES" ] || die "site-packages not found in $BUNDLE_DIR"
 
 if [ "$TARGET_ARCH" = "$HOST_ARCH" ]; then
   echo "Using bundled interpreter: $PYTHON_BIN"
@@ -147,10 +200,7 @@ else
     fi
   fi
 
-  if [ -z "$HOST_PYTHON" ]; then
-    echo "error: cross builds need a host Python with pip" >&2
-    exit 1
-  fi
+  [ -n "$HOST_PYTHON" ] || die "cross builds need a host Python with pip"
 
   echo "Using host interpreter: $HOST_PYTHON"
   "$HOST_PYTHON" --version
@@ -161,9 +211,9 @@ else
   "$HOST_PYTHON" -m pip install \
     --target "$SITE_PACKAGES" \
     --platform "$PIP_PLATFORM" \
-    --python-version 3.13 \
+    --python-version "$PYTHON_MAJOR_MINOR" \
     --implementation cp \
-    --abi cp313 \
+    --abi "$PYTHON_ABI" \
     --only-binary=:all: \
     --ignore-installed \
     -r "$REQUIREMENTS"
@@ -184,10 +234,14 @@ if missing:
 print("Verified packages:", ", ".join(f"{name} {versions[name]}" for name in required))
 PY
 
-  NATIVE_EXTENSION="$(find "$SITE_PACKAGES" -type f -name '*.so' | head -n 1)"
+  NATIVE_EXTENSION=""
+  while IFS= read -r ext; do
+    NATIVE_EXTENSION="$ext"
+    break
+  done < <(find "$SITE_PACKAGES" -type f -name '*.so')
+
   if [ -n "$NATIVE_EXTENSION" ] && ! file "$NATIVE_EXTENSION" | grep -q "$TARGET_ARCH"; then
-    echo "error: native extension does not match $TARGET_ARCH: $NATIVE_EXTENSION" >&2
-    exit 1
+    die "native extension does not match $TARGET_ARCH: $NATIVE_EXTENSION"
   fi
 fi
 
@@ -198,7 +252,7 @@ find "$BUNDLE_DIR" -type f \( -name '*.pyc' -o -name '*.pyo' \) -delete 2>/dev/n
 echo
 echo "Bundled Python runtime ready: $BUNDLE_DIR"
 if [ "$REQUESTED_ARCH" = "native" ]; then
-  echo "Next: ./Sunset/build.sh"
+  echo "Next: ./build.sh"
 else
-  echo "Next: SUNSET_ARCH=$TARGET_ARCH ./Sunset/build.sh"
+  echo "Next: ./build.sh --arch $TARGET_ARCH"
 fi

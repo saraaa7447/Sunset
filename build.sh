@@ -2,16 +2,94 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")" && pwd)"
-BUILD_DIR="$ROOT/build"
-SDK="$(xcrun --sdk macosx --show-sdk-path)"
-HOST_ARCH="$(uname -m)"
+BUILD_DIR="${SUNSET_BUILD_DIR:-$ROOT/build}"
 REQUESTED_ARCH="${SUNSET_ARCH:-native}"
+CONFIGURATION="${SUNSET_CONFIGURATION:-debug}"
+CREATE_ZIP=0
+ALLOW_NO_PYTHON="${SUNSET_ALLOW_NO_PYTHON:-0}"
+
+die() {
+  echo "error: $*" >&2
+  exit 1
+}
+
+usage() {
+  cat <<'EOF'
+Usage: ./build.sh [options]
+
+Build Sunset.app for macOS.
+
+Options:
+  --arch <native|arm64|x86_64|all>  Target architecture (default: native; env: SUNSET_ARCH)
+  --config <debug|release>          Swift build configuration (default: debug; env: SUNSET_CONFIGURATION)
+  --release                         Shortcut for --config release
+  --debug                           Shortcut for --config debug
+  --zip                             Package the built .app bundle into a .zip archive
+  --output-dir <dir>                Output directory (default: ./build; env: SUNSET_BUILD_DIR)
+  -h, --help                        Show this help message
+
+Environment variables:
+  CODESIGN_IDENTITY                 Code signing identity (falls back to .codesign-identity, then ad-hoc "-")
+  SUNSET_ALLOW_NO_PYTHON=1          Allow explicit arch builds without a bundled Python runtime
+EOF
+}
+
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --arch)
+      [ "$#" -ge 2 ] || die "--arch requires a value"
+      REQUESTED_ARCH="$2"
+      shift 2
+      ;;
+    --config)
+      [ "$#" -ge 2 ] || die "--config requires a value"
+      CONFIGURATION="$2"
+      shift 2
+      ;;
+    --release)
+      CONFIGURATION="release"
+      shift
+      ;;
+    --debug)
+      CONFIGURATION="debug"
+      shift
+      ;;
+    --zip)
+      CREATE_ZIP=1
+      shift
+      ;;
+    --output-dir)
+      [ "$#" -ge 2 ] || die "--output-dir requires a value"
+      BUILD_DIR="$2"
+      shift 2
+      ;;
+    -h|--help)
+      usage
+      exit 0
+      ;;
+    *)
+      die "unknown option: $1 (run with --help for usage)"
+      ;;
+  esac
+done
+
+case "$CONFIGURATION" in
+  debug|release) ;;
+  *) die "unsupported configuration: $CONFIGURATION (expected debug or release)" ;;
+esac
 
 if [ "$REQUESTED_ARCH" = "all" ]; then
-  SUNSET_ARCH=arm64 "$0"
-  SUNSET_ARCH=x86_64 "$0"
+  EXTRA_ARGS=(--config "$CONFIGURATION" --output-dir "$BUILD_DIR")
+  if [ "$CREATE_ZIP" -eq 1 ]; then
+    EXTRA_ARGS+=(--zip)
+  fi
+  "$0" --arch arm64 "${EXTRA_ARGS[@]}"
+  "$0" --arch x86_64 "${EXTRA_ARGS[@]}"
   exit 0
 fi
+
+SDK="$(xcrun --sdk macosx --show-sdk-path)"
+HOST_ARCH="$(uname -m)"
 
 if [ "$REQUESTED_ARCH" = "native" ]; then
   TARGET_ARCH="$HOST_ARCH"
@@ -29,8 +107,7 @@ case "$TARGET_ARCH" in
     TARGET="x86_64-apple-macosx14.0"
     ;;
   *)
-    echo "error: unsupported architecture: $TARGET_ARCH" >&2
-    exit 1
+    die "unsupported architecture: $TARGET_ARCH"
     ;;
 esac
 
@@ -40,31 +117,37 @@ if [ ! -d "$PY_BUNDLE_SRC" ] && [ "$TARGET_ARCH" = "$HOST_ARCH" ] && [ -d "$ROOT
 fi
 
 if [ -d "$PY_BUNDLE_SRC" ]; then
-  if [ ! -x "$PY_BUNDLE_SRC/bin/python3" ]; then
-    echo "error: Python runtime is missing bin/python3: $PY_BUNDLE_SRC" >&2
-    exit 1
-  fi
+  [ -x "$PY_BUNDLE_SRC/bin/python3" ] || die "Python runtime is missing bin/python3: $PY_BUNDLE_SRC"
   RUNTIME_INFO="$(file -bL "$PY_BUNDLE_SRC/bin/python3")"
   if ! printf '%s' "$RUNTIME_INFO" | grep -q "$TARGET_ARCH"; then
     echo "error: Python runtime at $PY_BUNDLE_SRC is not $TARGET_ARCH" >&2
-    echo "       Build it with SUNSET_ARCH=$TARGET_ARCH ./Sunset/bundle-python.sh" >&2
+    echo "       Build it with: ./bundle-python.sh --arch $TARGET_ARCH" >&2
     exit 1
   fi
-elif [ "$REQUESTED_ARCH" != "native" ]; then
+elif [ "$REQUESTED_ARCH" != "native" ] && [ "$ALLOW_NO_PYTHON" != "1" ]; then
   echo "error: no Python runtime for $TARGET_ARCH at $PY_BUNDLE_SRC" >&2
-  echo "       Build one with SUNSET_ARCH=$TARGET_ARCH ./Sunset/bundle-python.sh" >&2
+  echo "       Build one with: ./bundle-python.sh --arch $TARGET_ARCH" >&2
   exit 1
 fi
 
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources/Inter" "$APP/Contents/Resources/Licenses"
 
-echo "Building Sunset for $TARGET"
+SWIFTC_FLAGS=(
+  -parse-as-library
+  -sdk "$SDK"
+  -target "$TARGET"
+)
+if [ "$CONFIGURATION" = "release" ]; then
+  SWIFTC_FLAGS+=(-O)
+fi
+
+SWIFT_SOURCES=("$ROOT"/Sources/*.swift)
+
+echo "Building Sunset ($CONFIGURATION) for $TARGET"
 xcrun swiftc \
-  -parse-as-library \
-  -sdk "$SDK" \
-  -target "$TARGET" \
-  "$ROOT"/Sources/*.swift \
+  "${SWIFTC_FLAGS[@]}" \
+  "${SWIFT_SOURCES[@]}" \
   -lsqlite3 \
   -o "$APP/Contents/MacOS/Sunset"
 
@@ -85,7 +168,7 @@ fi
 chmod +x "$APP/Contents/Resources/bridge.py"
 
 # Bundle a relocatable Python runtime for portable builds. Create it with
-# ./Sunset/bundle-python.sh. Dev builds can still fall back to Sunset/python/venv.
+# ./bundle-python.sh. Dev builds can still fall back to python/venv.
 PY_BUNDLE_DST="$APP/Contents/Resources/python"
 if [ -d "$PY_BUNDLE_SRC" ]; then
   echo "Bundling Python runtime from $PY_BUNDLE_SRC"
@@ -99,12 +182,12 @@ if [ -d "$PY_BUNDLE_SRC" ]; then
   find "$PY_BUNDLE_DST/bin" -maxdepth 1 -type f -exec chmod +x {} + 2>/dev/null || true
 else
   echo "note: no Python runtime for $TARGET_ARCH at $PY_BUNDLE_SRC"
-  echo "      Build one with ./Sunset/bundle-python.sh"
+  echo "      Build one with: ./bundle-python.sh"
 fi
 
 # Prefer explicit env var, then a local gitignored file, then ad-hoc signing.
 # To persist a stable identity for Keychain "Always Allow", create:
-#   echo 'Apple Development: Your Name (TEAMID)' > Sunset/.codesign-identity
+#   echo 'Apple Development: Your Name (TEAMID)' > .codesign-identity
 CODESIGN_IDENTITY="${CODESIGN_IDENTITY:-}"
 if [ -z "$CODESIGN_IDENTITY" ] && [ -f "$ROOT/.codesign-identity" ]; then
   CODESIGN_IDENTITY="$(tr -d '\n' < "$ROOT/.codesign-identity" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
@@ -114,10 +197,18 @@ codesign --force --deep --sign "$CODESIGN_IDENTITY" "$APP"
 
 echo "Built $APP"
 echo "Code signed with: $CODESIGN_IDENTITY"
-if [ -x "$PY_BUNDLE_DST/bin/python3" ] || ls "$PY_BUNDLE_DST"/bin/python3* >/dev/null 2>&1; then
+
+if [ -x "$PY_BUNDLE_DST/bin/python3" ]; then
   echo "Bundled Python runtime: $PY_BUNDLE_DST"
 elif [ ! -x "$ROOT/python/venv/bin/python3" ]; then
   echo "note: No bundled Python runtime or dev venv found."
-  echo "      For a portable app: ./Sunset/bundle-python.sh && ./Sunset/build.sh"
-  echo "      For local dev only: ./Sunset/setup-python.sh"
+  echo "      For a portable app: ./bundle-python.sh && ./build.sh"
+  echo "      For local dev only: ./setup-python.sh"
+fi
+
+if [ "$CREATE_ZIP" -eq 1 ]; then
+  ZIP_PATH="${APP%.app}.zip"
+  rm -f "$ZIP_PATH"
+  ditto -c -k --sequesterRsrc --keepParent "$APP" "$ZIP_PATH"
+  echo "Packaged $ZIP_PATH"
 fi
