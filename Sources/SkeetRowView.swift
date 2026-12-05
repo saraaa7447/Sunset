@@ -163,8 +163,8 @@ struct SkeetRowView: View {
             .buttonStyle(.plain)
             .help("View @\(skeet.author.handle)")
 
-            VStack(alignment: .leading, spacing: 6) {
-                VStack(alignment: .leading, spacing: 4) {
+            VStack(alignment: .leading, spacing: 0) {
+                VStack(alignment: .leading, spacing: 6) {
                     header
 
                     SkeetBodyText(
@@ -306,7 +306,7 @@ struct SkeetRowView: View {
 
             if showsActions, skeet.author.handle != "blocked" {
                 SkeetActionRow(skeet: skeet)
-                    .padding(.top, 4)
+                    .padding(.top, 1)
                     .contentShape(Rectangle())
                     .onTapGesture { }
             }
@@ -314,7 +314,8 @@ struct SkeetRowView: View {
 
         }
         .padding(.horizontal, 20)
-        .padding(.vertical, 14)
+        .padding(.top, 10)
+        .padding(.bottom, 6)
         .rowHoverBackground(isHovered)
         .contentShape(Rectangle())
         .onTapGesture {
@@ -382,14 +383,14 @@ private struct ReplyThreadRow: View {
                 )
             }
 
-            // Rows pad by 20 horizontally, 14 vertically, and use a 40pt avatar,
+            // Rows pad by 20 horizontally, 10 top, and use a 40pt avatar,
             // so x = 20 + 20 - 1 = 39 centers a 2pt rounded connector cleanly
             // between the parent avatar bottom and reply avatar top.
-            if parentHeight > 50 {
+            if parentHeight > 46 {
                 Capsule()
                     .fill(Theme.chromeSeparator)
-                    .frame(width: 2, height: max(0, parentHeight - 50))
-                    .offset(x: 39, y: 59)
+                    .frame(width: 2, height: max(0, parentHeight - 46))
+                    .offset(x: 39, y: 54)
                     .allowsHitTesting(false)
             }
         }

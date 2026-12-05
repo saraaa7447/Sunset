@@ -174,8 +174,6 @@ struct DetailPane: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            DetailTitleBar(title: displayedTitle)
-
             ZStack {
                 ForEach(visitedPanels, id: \.self) { panel in
                     panelContent(panel)

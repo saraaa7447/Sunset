@@ -47,7 +47,11 @@ final class MainWindowController: NSObject, NSWindowDelegate {
 
         window.title = "Sunset"
         window.titlebarAppearsTransparent = true
-        window.titleVisibility = .visible
+        window.titleVisibility = .hidden
+        let toolbar = NSToolbar(identifier: "SunsetMainToolbar")
+        toolbar.showsBaselineSeparator = false
+        window.toolbar = toolbar
+        window.toolbarStyle = .unified
         // Leave background drags to the sidebar divider. The window still
         // moves from its title bar.
         window.isMovableByWindowBackground = false

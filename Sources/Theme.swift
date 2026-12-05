@@ -90,9 +90,9 @@ enum Theme {
     static let reskeetColor = Color(hex: 0x10B981)
     static var bookmarkColor: Color { accent }
 
-    /// The title bar is transparent and content extends under it. Every column
-    /// adds this inset so the traffic lights and title stay clear.
-    static let titleBarHeight: CGFloat = 32
+    /// The title bar uses Finder's unified toolbar height (52pt) so traffic
+    /// lights sit inset cleanly inside the sidebar header.
+    static let titleBarHeight: CGFloat = 52
 
     static let sidebarCompactWidth: CGFloat = 72
     static let sidebarDefaultWidth: CGFloat = 236

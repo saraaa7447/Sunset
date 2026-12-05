@@ -199,8 +199,8 @@ struct HomeFeedHeader: View {
 
             TimelineFilterMenu()
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 6)
+        .padding(.horizontal, 20)
+        .frame(height: Theme.titleBarHeight)
         .background(alignment: .bottom) {
             Rectangle()
                 .fill(Theme.chromeSeparator)
