@@ -227,28 +227,26 @@ struct DetailPane: View {
         .background(Theme.contentBackground)
         .overlay(alignment: .top) {
             if isShowingHomeRoot {
-                HomeFeedTabStrip(
-                    selection: $model.homeTimelineTab,
-                    savedSearches: savedSearches.searches,
-                    onRemoveSavedSearch: { search in
-                        if case .savedSearch(let id) = model.homeTimelineTab, id == search.id {
-                            model.homeTimelineTab = .forYou
+                ZStack {
+                    HomeFeedTabStrip(
+                        selection: $model.homeTimelineTab,
+                        savedSearches: savedSearches.searches,
+                        onRemoveSavedSearch: { search in
+                            if case .savedSearch(let id) = model.homeTimelineTab, id == search.id {
+                                model.homeTimelineTab = .forYou
+                            }
+                            savedSearches.remove(search)
                         }
-                        savedSearches.remove(search)
+                    )
+
+                    HStack {
+                        Spacer(minLength: 0)
+                        TimelineFilterMenu()
                     }
-                )
+                    .padding(.horizontal, 16)
+                }
                 .frame(maxWidth: .infinity)
                 .frame(height: Theme.titleBarHeight)
-            }
-        }
-        .toolbar {
-            ToolbarItem(placement: .automatic) {
-                Spacer()
-            }
-            ToolbarItem(placement: .primaryAction) {
-                if isShowingHomeRoot {
-                    TimelineFilterMenu(inToolbar: true)
-                }
             }
         }
         .overlay(alignment: .bottom) {
