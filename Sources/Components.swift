@@ -147,6 +147,87 @@ struct PillSegmentedControl: View {
 }
 
 /// Shared by the Home timeline and its navigation placeholder so the switcher
+/// Segmented tab strip used inside the unified Finder-style toolbar on Home.
+struct HomeFeedTabStrip: View {
+    @Binding var selection: HomeTimelineTab
+    var savedSearches: [SavedSearch] = []
+    var onRemoveSavedSearch: ((SavedSearch) -> Void)? = nil
+
+    private struct TabItem: Identifiable {
+        let id: String
+        let title: String
+        let tab: HomeTimelineTab
+        let savedSearch: SavedSearch?
+    }
+
+    private var tabs: [TabItem] {
+        var items: [TabItem] = [
+            TabItem(id: "forYou", title: "Discover", tab: .forYou, savedSearch: nil),
+            TabItem(id: "following", title: "Following", tab: .following, savedSearch: nil)
+        ]
+        for search in savedSearches {
+            items.append(
+                TabItem(
+                    id: "saved-\(search.id.uuidString)",
+                    title: search.query,
+                    tab: .savedSearch(search.id),
+                    savedSearch: search
+                )
+            )
+        }
+        return items
+    }
+
+    var body: some View {
+        HStack(spacing: 4) {
+            ForEach(tabs) { item in
+                let selected = selection == item.tab
+                HStack(spacing: 0) {
+                    Button {
+                        withAnimation(.easeOut(duration: 0.15)) {
+                            selection = item.tab
+                        }
+                    } label: {
+                        Text(item.title)
+                            .font(Theme.inter(13, weight: selected ? .semibold : .medium))
+                            .foregroundColor(selected ? Theme.textPrimary : Theme.textSecondary)
+                            .lineLimit(1)
+                            .padding(.leading, 12)
+                            .padding(.trailing, item.savedSearch == nil ? 12 : 4)
+                            .frame(height: 26)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+
+                    if let search = item.savedSearch, let onRemoveSavedSearch {
+                        Button {
+                            onRemoveSavedSearch(search)
+                        } label: {
+                            Image(systemName: "xmark")
+                                .font(.system(size: 8, weight: .bold))
+                                .foregroundColor(Theme.textSecondary)
+                                .frame(width: 18, height: 26)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .padding(.trailing, 6)
+                        .help("Remove saved search")
+                    }
+                }
+                .background(
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .fill(selected ? Theme.textPrimary.opacity(0.12) : .clear)
+                )
+            }
+        }
+        .padding(3)
+        .background(
+            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                .fill(Theme.textPrimary.opacity(0.06))
+        )
+    }
+}
+
 /// looks the same from the first frame.
 struct HomeFeedHeader: View {
     @Binding var selection: HomeTimelineTab

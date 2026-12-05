@@ -172,6 +172,15 @@ struct DetailPane: View {
         return model.windowTitle
     }
 
+    private var isShowingHomeRoot: Bool {
+        model.selectedPanel == .home
+            && model.selectedSkeet == nil
+            && model.selectedProfile == nil
+            && model.selectedListName == nil
+            && model.selectedProfileConnections == nil
+            && model.selectedAboutAccount == nil
+    }
+
     var body: some View {
         VStack(spacing: 0) {
             ZStack {
@@ -212,7 +221,29 @@ struct DetailPane: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .clipped()
         }
+        .padding(.top, Theme.titleBarHeight)
         .background(Theme.contentBackground)
+        .toolbar {
+            ToolbarItem(placement: .principal) {
+                if isShowingHomeRoot {
+                    HomeFeedTabStrip(
+                        selection: $model.homeTimelineTab,
+                        savedSearches: savedSearches.searches,
+                        onRemoveSavedSearch: { search in
+                            if case .savedSearch(let id) = model.homeTimelineTab, id == search.id {
+                                model.homeTimelineTab = .forYou
+                            }
+                            savedSearches.remove(search)
+                        }
+                    )
+                }
+            }
+            ToolbarItem(placement: .primaryAction) {
+                if isShowingHomeRoot {
+                    TimelineFilterMenu()
+                }
+            }
+        }
         .overlay(alignment: .bottom) {
             if let toast = model.toast {
                 HStack(spacing: 10) {

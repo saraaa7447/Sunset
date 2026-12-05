@@ -600,17 +600,7 @@ struct TimelineView: View {
     private var header: some View {
         switch source {
         case .home:
-            HomeFeedHeader(
-                selection: $model.homeTimelineTab,
-                savedSearches: savedSearches.searches,
-                onRemoveSavedSearch: { search in
-                    if case .savedSearch(let id) = model.homeTimelineTab, id == search.id {
-                        model.homeTimelineTab = .forYou
-                    }
-                    live.clearSavedSearchState(search.id)
-                    savedSearches.remove(search)
-                }
-            )
+            EmptyView()
 
         case .bookmarks:
             TimelineHeader(
