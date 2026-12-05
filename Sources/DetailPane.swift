@@ -240,7 +240,7 @@ struct DetailPane: View {
             }
             ToolbarItem(placement: .primaryAction) {
                 if isShowingHomeRoot {
-                    TimelineFilterMenu()
+                    TimelineFilterMenu(inToolbar: true)
                 }
             }
         }

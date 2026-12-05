@@ -179,52 +179,15 @@ struct HomeFeedTabStrip: View {
     }
 
     var body: some View {
-        HStack(spacing: 4) {
+        Picker("Timeline", selection: $selection) {
             ForEach(tabs) { item in
-                let selected = selection == item.tab
-                HStack(spacing: 0) {
-                    Button {
-                        withAnimation(.easeOut(duration: 0.15)) {
-                            selection = item.tab
-                        }
-                    } label: {
-                        Text(item.title)
-                            .font(Theme.inter(13, weight: selected ? .semibold : .medium))
-                            .foregroundColor(selected ? Theme.textPrimary : Theme.textSecondary)
-                            .lineLimit(1)
-                            .padding(.leading, 12)
-                            .padding(.trailing, item.savedSearch == nil ? 12 : 4)
-                            .frame(height: 26)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-
-                    if let search = item.savedSearch, let onRemoveSavedSearch {
-                        Button {
-                            onRemoveSavedSearch(search)
-                        } label: {
-                            Image(systemName: "xmark")
-                                .font(.system(size: 8, weight: .bold))
-                                .foregroundColor(Theme.textSecondary)
-                                .frame(width: 18, height: 26)
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .padding(.trailing, 6)
-                        .help("Remove saved search")
-                    }
-                }
-                .background(
-                    RoundedRectangle(cornerRadius: 7, style: .continuous)
-                        .fill(selected ? Theme.textPrimary.opacity(0.12) : .clear)
-                )
+                Text(item.title)
+                    .tag(item.tab)
             }
         }
-        .padding(3)
-        .background(
-            RoundedRectangle(cornerRadius: 9, style: .continuous)
-                .fill(Theme.textPrimary.opacity(0.06))
-        )
+        .pickerStyle(.segmented)
+        .labelsHidden()
+        .frame(width: min(CGFloat(tabs.count) * 104, 420))
     }
 }
 
