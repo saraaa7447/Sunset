@@ -14,7 +14,9 @@ private enum DetailDestination {
 struct DetailPane: View {
     @EnvironmentObject private var store: AppStore
     @EnvironmentObject private var model: AppModel
+    @EnvironmentObject private var sidebarLayout: SidebarLayoutState
     @ObservedObject private var savedSearches = SavedSearchStore.shared
+    @AppStorage(DefaultsKey.showSidebar) private var showSidebar = true
 
     /// Layers kept alive behind the current screen. The timeline stays in the
     /// hierarchy so Back reveals the same scroll offset and images, no rebuild.
@@ -224,7 +226,17 @@ struct DetailPane: View {
         .padding(.top, Theme.titleBarHeight)
         .background(Theme.contentBackground)
         .toolbar {
-            ToolbarItem(placement: .principal) {
+            ToolbarItem(placement: .navigation) {
+                if showSidebar {
+                    Color.clear
+                        .frame(width: max(0, sidebarLayout.sidebarWidth - 82), height: 1)
+                        .allowsHitTesting(false)
+                }
+            }
+            ToolbarItem(placement: .automatic) {
+                Spacer()
+            }
+            ToolbarItem(placement: .automatic) {
                 if isShowingHomeRoot {
                     HomeFeedTabStrip(
                         selection: $model.homeTimelineTab,
@@ -237,6 +249,9 @@ struct DetailPane: View {
                         }
                     )
                 }
+            }
+            ToolbarItem(placement: .automatic) {
+                Spacer()
             }
             ToolbarItem(placement: .primaryAction) {
                 if isShowingHomeRoot {
