@@ -185,7 +185,6 @@ struct SkeetDetailView: View {
                     Rectangle()
                         .fill(Theme.chromeSeparator)
                         .frame(height: 1)
-                        .padding(.top, 14)
 
                     HStack {
                         Text("Replies")
@@ -449,12 +448,14 @@ struct SkeetDetailView: View {
             }
 
             if current.author.handle != "blocked" {
-                Rectangle()
-                    .fill(Theme.chromeSeparator)
-                    .frame(height: 1)
+                VStack(spacing: 0) {
+                    Rectangle()
+                        .fill(Theme.chromeSeparator)
+                        .frame(height: 1)
 
-                SkeetActionRow(skeet: current)
-                    .padding(.vertical, 2)
+                    SkeetActionRow(skeet: current)
+                        .padding(.vertical, 5)
+                }
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)

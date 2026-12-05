@@ -311,8 +311,8 @@ struct BackButtonRow: View {
                         .font(Theme.inter(14, weight: .semibold))
                 }
                 .foregroundColor(Theme.accent.opacity(isHovered ? 0.65 : 1))
-                .padding(.horizontal, 12)
-                .frame(height: 44)
+                .padding(.horizontal, 16)
+                .frame(height: Theme.titleBarHeight)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)

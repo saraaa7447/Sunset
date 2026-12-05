@@ -223,7 +223,7 @@ struct DetailPane: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .clipped()
         }
-        .padding(.top, Theme.titleBarHeight)
+        .padding(.top, isShowingHomeRoot ? Theme.titleBarHeight : 0)
         .background(Theme.contentBackground)
         .overlay(alignment: .top) {
             if isShowingHomeRoot {
