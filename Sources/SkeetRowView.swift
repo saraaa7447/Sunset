@@ -164,7 +164,7 @@ struct SkeetRowView: View {
             .help("View @\(skeet.author.handle)")
 
             VStack(alignment: .leading, spacing: 0) {
-                VStack(alignment: .leading, spacing: 6) {
+                VStack(alignment: .leading, spacing: 8) {
                     header
 
                     SkeetBodyText(
@@ -306,7 +306,7 @@ struct SkeetRowView: View {
 
             if showsActions, skeet.author.handle != "blocked" {
                 SkeetActionRow(skeet: skeet)
-                    .padding(.top, 1)
+                    .padding(.top, 2)
                     .contentShape(Rectangle())
                     .onTapGesture { }
             }
@@ -560,7 +560,7 @@ private struct SkeetShareMenu: View {
             Image(systemName: "square.and.arrow.up")
                 .font(.system(size: 14, weight: .medium))
                 .foregroundColor(isHovered ? Theme.textPrimary : Theme.textSecondary)
-                .frame(width: 26, height: 26)
+                .frame(width: 24, height: 24)
                 .background(
                     Circle()
                         .fill(isHovered ? Theme.textPrimary.opacity(0.08) : .clear)
@@ -817,7 +817,7 @@ struct SkeetActionButton: View {
             HStack(spacing: 3) {
                 Image(systemName: symbol)
                     .font(.system(size: 14, weight: .medium))
-                    .frame(width: 26, height: 26)
+                    .frame(width: 24, height: 24)
                     .background(
                         Circle()
                             .fill(isHovered ? Theme.textPrimary.opacity(0.08) : .clear)

@@ -187,7 +187,7 @@ struct HomeFeedTabStrip: View {
         }
         .pickerStyle(.segmented)
         .labelsHidden()
-        .frame(width: min(CGFloat(tabs.count) * 104, 420))
+        .fixedSize()
     }
 }
 
