@@ -75,11 +75,11 @@ fi
 case "$TARGET_ARCH" in
   arm64)
     PBS_TRIPLE="aarch64-apple-darwin"
-    PIP_PLATFORM="macosx_14_0_arm64"
+    PIP_PLATFORM="macosx_11_0_arm64"
     ;;
   x86_64)
     PBS_TRIPLE="x86_64-apple-darwin"
-    PIP_PLATFORM="macosx_14_0_x86_64"
+    PIP_PLATFORM="macosx_10_13_x86_64"
     ;;
   *)
     die "unsupported architecture: $TARGET_ARCH"
