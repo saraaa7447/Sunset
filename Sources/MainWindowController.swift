@@ -49,6 +49,8 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         window.titlebarAppearsTransparent = true
         window.titleVisibility = .hidden
         window.toolbarStyle = .unified
+        window.isOpaque = false
+        window.backgroundColor = .clear
         // Leave background drags to the sidebar divider. The window still
         // moves from its title bar.
         window.isMovableByWindowBackground = false

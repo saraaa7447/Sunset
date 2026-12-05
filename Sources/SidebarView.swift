@@ -44,12 +44,7 @@ struct SidebarView: View {
                 .padding(.bottom, 14)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(
-            ZStack {
-                SidebarVisualEffect()
-                Theme.sidebarDarkOverlay
-            }
-        )
+        .background(SidebarVisualEffect())
     }
 
     private func badge(for panel: Panel) -> Int {
