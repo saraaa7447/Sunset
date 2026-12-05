@@ -1,40 +1,32 @@
 # Sunset development notes
 
-Build, architecture, and smoke-test notes for Sunset. The app signs in with a Bluesky handle and app password and loads live data through a bundled Python helper using `atproto`.
+Build, architecture, and smoke-test notes for Sunset. The app signs in with a Bluesky handle and app password and loads live data through a native Swift AT Protocol XRPC client (`ATProtoClient` / `ATProtoBridge`).
 
 ## Requirements
 
 - macOS 14 or later
 - Xcode Command Line Tools
-- Python 3.12, 3.13, or 3.14 for the development venv
 
 ## Build and run
 
 From the repository root:
 
 ```bash
-./setup-python.sh
 ./build.sh
 open build/Sunset.app
 ```
 
-`setup-python.sh` creates `python/venv` and installs `atproto==0.0.75`. Set `SUNSET_PYTHON` to use another interpreter:
+`build.sh` builds the native architecture in `debug` configuration by default. Pass `--release` (or `SUNSET_CONFIGURATION=release`) for an optimized build and `--zip` to package a distributable `.zip` archive. It signs ad hoc by default. For a stable signing identity, set `CODESIGN_IDENTITY` or write the identity name to `.codesign-identity`.
+
+For a universal (`arm64` + `x86_64`) fat binary or explicit single-architecture builds:
 
 ```bash
-SUNSET_PYTHON=/usr/local/bin/python3.13 ./setup-python.sh
+./build.sh --arch universal --release --zip
+./build.sh --arch arm64 --release
+./build.sh --arch x86_64 --release
 ```
 
-`build.sh` builds the native architecture in `debug` configuration by default. Pass `--release` (or `SUNSET_CONFIGURATION=release`) for an optimized build and `--zip` to package a distributable `.zip` archive. It uses `python/bundle-<arch>` when present and falls back to `python/bundle`. It signs ad hoc by default. For a stable signing identity, set `CODESIGN_IDENTITY` or write the identity name to `.codesign-identity`.
-
-For architecture-specific portable builds, create a runtime and build the app with the same target architecture:
-
-```bash
-./bundle-python.sh --arch arm64
-./bundle-python.sh --arch x86_64
-./build.sh --arch all --release --zip
-```
-
-Explicit builds write `build/Sunset-arm64.app` and `build/Sunset-x86_64.app` (and matching `.zip` archives when `--zip` is passed). Both `bundle-python.sh` and `build.sh` also accept `SUNSET_ARCH=arm64|x86_64|all`. Cross builds fetch target wheels with pip, so those wheels must be available. `requirements.txt` pins the bundled Python package set.
+Universal builds write `build/Sunset.app` (and `build/Sunset.zip` when `--zip` is passed). Explicit single-arch builds write `build/Sunset-arm64.app` and `build/Sunset-x86_64.app`. `build.sh` also accepts `SUNSET_ARCH=native|arm64|x86_64|universal|all`.
 
 ## App icon
 
@@ -52,8 +44,8 @@ Sunset is intended to be distributed under AGPL-3.0. The full license text goes 
 
 GitHub Actions workflows live in `.github/workflows/`:
 
-- `ci.yml` lints the shell scripts, `Resources/bridge.py`, and `Resources/Info.plist`, then builds, signs, verifies, and uploads `arm64` and `x86_64` `.zip` artifacts on pushes to `main` and pull requests.
-- `release.yml` builds release `arm64` and `x86_64` archives with `SHA256SUMS.txt` and publishes them to a GitHub Release when a `v*` tag is pushed.
+- `ci.yml` lints the shell scripts and `Resources/Info.plist`, then builds, signs, verifies, and uploads a universal (`arm64` + `x86_64`) `Sunset.zip` artifact on pushes to `main` and pull requests.
+- `release.yml` builds a universal release archive with `SHA256SUMS.txt` and publishes it to a GitHub Release when a `v*` tag is pushed.
 
 ## Signing in
 
@@ -81,7 +73,7 @@ Older builds stored the session in `session.json`. Sunset migrates it to the Key
 
 ### Bridge
 
-`PythonBridge` is a JSON-lines RPC client over a child process. `Resources/bridge.py` translates those calls to `atproto` for timelines, profiles, search, lists, notifications, threads, publishing, media upload, DMs, and session persistence.
+`ATProtoClient`, `ATProtoSerializers`, and `ATProtoBridge` implement the Bluesky / AT Protocol XRPC client natively in Swift over `URLSession` for timelines, profiles, search, lists, notifications, threads, publishing, media upload, DMs, Skylens/PLC lookups, and session persistence.
 
 Skeet identifiers use `status_id = at://uri|cid`. Link facets are serialized as byte offsets so shortened links keep their full target.
 
@@ -137,7 +129,7 @@ Skeet identifiers use `status_id = at://uri|cid`. Link facets are serialized as 
 
 ## Smoke test
 
-Run these after `./setup-python.sh` and `./build.sh`.
+Run these after `./build.sh`.
 
 ### Sign-in and accounts
 

@@ -2,7 +2,7 @@
 
 # Sunset
 
-Sunset is a native macOS client for Bluesky, built with SwiftUI and AppKit. It signs in with a Bluesky handle and app password and talks to Bluesky through the official `atproto` Python SDK, so timelines, profiles, notifications, messages, lists, and moderation actions use live data.
+Sunset is a native macOS client for Bluesky, built with SwiftUI and AppKit. It signs in with a Bluesky handle and app password and talks to Bluesky directly over the AT Protocol XRPC API in native Swift, so timelines, profiles, notifications, messages, lists, and moderation actions use live data with zero Python or Electron runtime overhead.
 
 The goal is a Mac-first Bluesky client - multi-window architecture, native menus and keyboard shortcuts, drag and drop, Keychain storage, system notifications, and most importantly... no Chromium/Electron RAM-heavy web applications!
 
@@ -89,7 +89,7 @@ Local **Blocked by** observations recorded from authoritative account details ap
 - Drag image, GIF, and video files from Finder straight into the composer.
 - Clipboard image paste, text selection, force-click profile peeks, and context menus throughout the app.
 - macOS notification banners and Dock badges that route back to the relevant notification or conversation.
-- A bundled Python runtime so a built app does not depend on a system Python install.
+- 100% native Swift universal (`arm64` + `x86_64`) app with no bundled Python or web runtime.
 - Composer drafts, scheduled Skeets, filters, saved searches, notes, and read markers stored locally so they survive relaunches.
 - A local SQLite archive of observed Skeets and accounts for faster revisits, deleted-Skeet recovery, and CSV export.
 - Per-tab page, cursor, and navigation caches so switching panels feels instant.
@@ -124,17 +124,19 @@ The archive can be cleared from the Archite tab in Settings.
 
 - macOS 14 or later.
 - Xcode Command Line Tools (`xcrun swiftc`).
-- Python 3.12, 3.13, or 3.14 for `setup-python.sh`.
 
 From the repository root:
 
 ```bash
-./setup-python.sh
 ./build.sh
 open build/Sunset.app
 ```
 
-`setup-python.sh` creates `python/venv` and installs `atproto==0.0.75`. Override the interpreter with `SUNSET_PYTHON=/path/to/python3 ./setup-python.sh`.
+To build a universal (`arm64` + `x86_64`) release archive:
+
+```bash
+./build.sh --arch universal --release --zip
+```
 
 For implementation details, build notes, the full architecture, current limitations, and the manual test checklist, see [DEVELOPMENT.md](DEVELOPMENT.md).
 
