@@ -389,24 +389,12 @@ struct DetailPane: View {
             return
         }
 
-        // The outgoing screen still renders from `renderedDestination`, so it
-        // slides out as last seen. The incoming screen is built after the slide.
-        withAnimation(.easeInOut(duration: 0.22)) {
+        // Transition directly to the incoming destination in a single smooth
+        // animation instead of sliding a placeholder and fading the real view in after.
+        withAnimation(.easeOut(duration: 0.2)) {
             pendingDestination = destination
             pendingKey = newKey
-            isTransitioning = true
-        }
-
-        transitionTask = Task { @MainActor in
-            do {
-                try await Task.sleep(for: .milliseconds(230))
-            } catch {
-                return
-            }
-            guard pendingKey == newKey else { return }
-            withAnimation(.easeOut(duration: 0.14)) {
-                finishPendingTransition()
-            }
+            finishPendingTransition()
         }
     }
 
