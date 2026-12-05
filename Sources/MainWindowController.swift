@@ -48,6 +48,7 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         window.title = "Sunset"
         window.titlebarAppearsTransparent = true
         window.titleVisibility = .hidden
+        window.toolbarStyle = .unified
         window.isOpaque = false
         window.backgroundColor = .clear
         // Leave background drags to the sidebar divider. The window still
@@ -55,10 +56,9 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         window.isMovableByWindowBackground = false
         window.isReleasedWhenClosed = false
         window.minSize = NSSize(width: 900, height: 600)
-        window.contentView = NSHostingView(rootView: rootView)
+        window.contentViewController = NSHostingController(rootView: rootView)
         window.delegate = self
         model.window = window
-        positionTrafficLights()
     }
 
     func show(relativeTo previous: NSWindow? = nil) {
@@ -73,12 +73,10 @@ final class MainWindowController: NSObject, NSWindowDelegate {
             window.center()
         }
         window.makeKeyAndOrderFront(nil)
-        positionTrafficLights()
         NSApp.activate(ignoringOtherApps: true)
     }
 
     func windowDidBecomeKey(_ notification: Notification) {
-        positionTrafficLights()
         onFocus(self)
     }
 
@@ -88,21 +86,7 @@ final class MainWindowController: NSObject, NSWindowDelegate {
     }
 
     func windowDidResize(_ notification: Notification) {
-        positionTrafficLights()
         Self.saveFrame(window.frame)
-    }
-
-    private func positionTrafficLights() {
-        let buttons: [NSWindow.ButtonType] = [.closeButton, .miniaturizeButton, .zoomButton]
-        let startX: CGFloat = 18
-        let spacing: CGFloat = 20
-        for (index, type) in buttons.enumerated() {
-            guard let button = window.standardWindowButton(type) else { continue }
-            var frame = button.frame
-            frame.origin.x = startX + CGFloat(index) * spacing
-            frame.origin.y = 2
-            button.setFrameOrigin(frame.origin)
-        }
     }
 
     func windowDidMove(_ notification: Notification) {

@@ -223,11 +223,55 @@ struct DetailPane: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .clipped()
         }
-        .padding(.top, isShowingHomeRoot ? Theme.titleBarHeight : 0)
+        .padding(.top, Theme.titleBarHeight)
         .background(Theme.contentBackground)
-        .overlay(alignment: .top) {
-            if isShowingHomeRoot {
-                ZStack {
+        .toolbar {
+            #if compiler(>=6.2)
+            if #available(macOS 26.0, *) {
+                ToolbarItem(placement: .navigation) {
+                    if showSidebar {
+                        Color.clear
+                            .frame(width: max(0, sidebarLayout.sidebarWidth - 44), height: 1)
+                            .allowsHitTesting(false)
+                    }
+                }
+                .sharedBackgroundVisibility(.hidden)
+            } else {
+                ToolbarItem(placement: .navigation) {
+                    if showSidebar {
+                        Color.clear
+                            .frame(width: max(0, sidebarLayout.sidebarWidth - 44), height: 1)
+                            .allowsHitTesting(false)
+                    }
+                }
+            }
+            #else
+            ToolbarItem(placement: .navigation) {
+                if showSidebar {
+                    Color.clear
+                        .frame(width: max(0, sidebarLayout.sidebarWidth - 44), height: 1)
+                        .allowsHitTesting(false)
+                }
+            }
+            #endif
+
+            if model.selectedSkeet != nil {
+                ToolbarItem(placement: .navigation) {
+                    Button {
+                        model.goBack()
+                    } label: {
+                        Label("Back", systemImage: "chevron.left")
+                    }
+                    .help("Go Back")
+                }
+            }
+
+            ToolbarItem(placement: .automatic) {
+                Spacer()
+            }
+
+            ToolbarItem(placement: .automatic) {
+                if isShowingHomeRoot {
                     HomeFeedTabStrip(
                         selection: $model.homeTimelineTab,
                         savedSearches: savedSearches.searches,
@@ -238,15 +282,17 @@ struct DetailPane: View {
                             savedSearches.remove(search)
                         }
                     )
-
-                    HStack {
-                        Spacer(minLength: 0)
-                        TimelineFilterMenu()
-                    }
-                    .padding(.horizontal, 16)
                 }
-                .frame(maxWidth: .infinity)
-                .frame(height: Theme.titleBarHeight)
+            }
+
+            ToolbarItem(placement: .automatic) {
+                Spacer()
+            }
+
+            ToolbarItem(placement: .primaryAction) {
+                if isShowingHomeRoot {
+                    TimelineFilterMenu(inToolbar: true)
+                }
             }
         }
         .overlay(alignment: .bottom) {
