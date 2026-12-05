@@ -220,9 +220,13 @@ struct TimelineView: View {
         VStack(spacing: 0) {
             header
 
-            Rectangle()
-                .fill(Theme.chromeSeparator)
-                .frame(height: 1)
+            if case .home = source {
+                EmptyView()
+            } else {
+                Rectangle()
+                    .fill(Theme.chromeSeparator)
+                    .frame(height: 1)
+            }
 
             ScrollViewReader { proxy in
                 ScrollView {
