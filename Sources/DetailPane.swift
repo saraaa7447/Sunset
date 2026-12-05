@@ -225,55 +225,23 @@ struct DetailPane: View {
         }
         .padding(.top, Theme.titleBarHeight)
         .background(Theme.contentBackground)
-        .toolbar {
-            #if compiler(>=6.2)
-            if #available(macOS 26.0, *) {
-                ToolbarItem(placement: .navigation) {
-                    if showSidebar {
-                        Color.clear
-                            .frame(width: max(0, sidebarLayout.sidebarWidth - 40), height: 1)
-                            .allowsHitTesting(false)
-                    }
-                }
-                .sharedBackgroundVisibility(.hidden)
-            } else {
-                ToolbarItem(placement: .navigation) {
-                    if showSidebar {
-                        Color.clear
-                            .frame(width: max(0, sidebarLayout.sidebarWidth - 40), height: 1)
-                            .allowsHitTesting(false)
-                    }
-                }
-            }
-            #else
-            ToolbarItem(placement: .navigation) {
-                if showSidebar {
-                    Color.clear
-                        .frame(width: max(0, sidebarLayout.sidebarWidth - 40), height: 1)
-                        .allowsHitTesting(false)
-                }
-            }
-            #endif
-            ToolbarItem(placement: .automatic) {
-                Spacer()
-            }
-            ToolbarItem(placement: .automatic) {
-                if isShowingHomeRoot {
-                    HomeFeedTabStrip(
-                        selection: $model.homeTimelineTab,
-                        savedSearches: savedSearches.searches,
-                        onRemoveSavedSearch: { search in
-                            if case .savedSearch(let id) = model.homeTimelineTab, id == search.id {
-                                model.homeTimelineTab = .forYou
-                            }
-                            savedSearches.remove(search)
+        .overlay(alignment: .top) {
+            if isShowingHomeRoot {
+                HomeFeedTabStrip(
+                    selection: $model.homeTimelineTab,
+                    savedSearches: savedSearches.searches,
+                    onRemoveSavedSearch: { search in
+                        if case .savedSearch(let id) = model.homeTimelineTab, id == search.id {
+                            model.homeTimelineTab = .forYou
                         }
-                    )
-                }
+                        savedSearches.remove(search)
+                    }
+                )
+                .frame(maxWidth: .infinity)
+                .frame(height: Theme.titleBarHeight)
             }
-            ToolbarItem(placement: .automatic) {
-                Spacer()
-            }
+        }
+        .toolbar {
             ToolbarItem(placement: .primaryAction) {
                 if isShowingHomeRoot {
                     TimelineFilterMenu(inToolbar: true)
