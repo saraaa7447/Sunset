@@ -226,6 +226,26 @@ struct DetailPane: View {
         .padding(.top, Theme.titleBarHeight)
         .background(Theme.contentBackground)
         .toolbar {
+            #if compiler(>=6.2)
+            if #available(macOS 26.0, *) {
+                ToolbarItem(placement: .navigation) {
+                    if showSidebar {
+                        Color.clear
+                            .frame(width: max(0, sidebarLayout.sidebarWidth - 82), height: 1)
+                            .allowsHitTesting(false)
+                    }
+                }
+                .sharedBackgroundVisibility(.hidden)
+            } else {
+                ToolbarItem(placement: .navigation) {
+                    if showSidebar {
+                        Color.clear
+                            .frame(width: max(0, sidebarLayout.sidebarWidth - 82), height: 1)
+                            .allowsHitTesting(false)
+                    }
+                }
+            }
+            #else
             ToolbarItem(placement: .navigation) {
                 if showSidebar {
                     Color.clear
@@ -233,6 +253,7 @@ struct DetailPane: View {
                         .allowsHitTesting(false)
                 }
             }
+            #endif
             ToolbarItem(placement: .automatic) {
                 Spacer()
             }
