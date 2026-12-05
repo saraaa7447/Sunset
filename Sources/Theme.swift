@@ -94,7 +94,7 @@ enum Theme {
     /// lights sit inset cleanly inside the sidebar header.
     static let titleBarHeight: CGFloat = 52
 
-    static let sidebarCompactWidth: CGFloat = 72
+    static let sidebarCompactWidth: CGFloat = 88
     static let sidebarDefaultWidth: CGFloat = 236
     static let sidebarMinExpandedWidth: CGFloat = 204
     static let sidebarMaxWidth: CGFloat = 268

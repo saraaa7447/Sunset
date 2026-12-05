@@ -164,7 +164,7 @@ struct SkeetRowView: View {
             .help("View @\(skeet.author.handle)")
 
             VStack(alignment: .leading, spacing: 0) {
-                VStack(alignment: .leading, spacing: 8) {
+                VStack(alignment: .leading, spacing: 5) {
                     header
 
                     SkeetBodyText(
@@ -306,7 +306,7 @@ struct SkeetRowView: View {
 
             if showsActions, skeet.author.handle != "blocked" {
                 SkeetActionRow(skeet: skeet)
-                    .padding(.top, 2)
+                    .padding(.top, 3)
                     .contentShape(Rectangle())
                     .onTapGesture { }
             }
@@ -830,7 +830,7 @@ struct SkeetActionButton: View {
                 }
             }
             .foregroundColor(isHovered ? Theme.textPrimary : color)
-            .offset(x: -5)
+            .offset(x: -4)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
