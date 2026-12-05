@@ -14,8 +14,8 @@ struct SidebarView: View {
     var body: some View {
         VStack(spacing: 0) {
             SidebarHeader(isCompact: isCompact)
-                .frame(height: isCompact ? 62 : 70)
-                .padding(.top, Theme.titleBarHeight)
+                .frame(height: isCompact ? 56 : 58)
+                .padding(.top, Theme.titleBarHeight - 12)
 
             ScrollView(.vertical, showsIndicators: false) {
                 VStack(spacing: 3) {
@@ -35,7 +35,7 @@ struct SidebarView: View {
                     }
                 }
                 .padding(.horizontal, 10)
-                .padding(.top, 2)
+                .padding(.top, 4)
             }
             .frame(maxHeight: .infinity)
 
