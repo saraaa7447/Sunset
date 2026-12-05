@@ -231,7 +231,7 @@ struct DetailPane: View {
                 ToolbarItem(placement: .navigation) {
                     if showSidebar {
                         Color.clear
-                            .frame(width: max(0, sidebarLayout.sidebarWidth - 82), height: 1)
+                            .frame(width: max(0, sidebarLayout.sidebarWidth - 40), height: 1)
                             .allowsHitTesting(false)
                     }
                 }
@@ -240,7 +240,7 @@ struct DetailPane: View {
                 ToolbarItem(placement: .navigation) {
                     if showSidebar {
                         Color.clear
-                            .frame(width: max(0, sidebarLayout.sidebarWidth - 82), height: 1)
+                            .frame(width: max(0, sidebarLayout.sidebarWidth - 40), height: 1)
                             .allowsHitTesting(false)
                     }
                 }
@@ -249,7 +249,7 @@ struct DetailPane: View {
             ToolbarItem(placement: .navigation) {
                 if showSidebar {
                     Color.clear
-                        .frame(width: max(0, sidebarLayout.sidebarWidth - 82), height: 1)
+                        .frame(width: max(0, sidebarLayout.sidebarWidth - 40), height: 1)
                         .allowsHitTesting(false)
                 }
             }
