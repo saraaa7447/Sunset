@@ -190,13 +190,16 @@ final class LiveDataController: ObservableObject {
 
         do {
             try await startBridge()
-            _ = try await bridge.request(
+            let setCookiesResult = try await bridge.request(
                 method: "set_cookies",
                 params: ["cookies": session]
             )
+            let refreshedCookies = LiveMapper.cookies(
+                from: (setCookiesResult as? [String: Any])?["cookies"]
+            ) ?? session
             let result = try await bridge.request(method: "user")
             let account = try LiveMapper.account(fromResult: result)
-            finishLogin(account: account, cookies: session)
+            finishLogin(account: account, cookies: refreshedCookies)
         } catch {
             bridge.stop()
             connected = false
@@ -297,9 +300,10 @@ final class LiveDataController: ObservableObject {
     }
 
     private func finishLogin(account: Account, cookies: [String: String]) {
-        // The bridge may have refreshed the session, so use its latest on-disk copy.
+        // Persist the latest session directly to the macOS Keychain.
         var cookiesToSave = cookies
-        if let latest = Self.loadStoredCookies(),
+        if cookiesToSave["session"]?.isEmpty != false,
+           let latest = Self.loadStoredCookies(),
            let session = latest["session"],
            !session.isEmpty {
             cookiesToSave["session"] = session
@@ -3865,84 +3869,19 @@ final class LiveDataController: ObservableObject {
         }
     }
 
-    nonisolated static var cookiesURL: URL {
-        let support = FileManager.default.urls(
-            for: .applicationSupportDirectory,
-            in: .userDomainMask
-        ).first ?? FileManager.default.homeDirectoryForCurrentUser
-        return support
-            .appendingPathComponent("Sunset", isDirectory: true)
-            .appendingPathComponent("session.json")
-    }
-
     nonisolated static func loadStoredCookies() -> [String: String]? {
-        if let cookies = SessionKeychain.load(), !cookies.isEmpty {
-            // Keychain has the session, so remove the plaintext session file.
-            removeLegacySessionFile()
-            return cookies
-        }
-
-        // Load a saved session from session.json when the Keychain is empty.
-        guard let data = try? Data(contentsOf: cookiesURL),
-              let cookies = try? normalizeCookies(data: data),
-              !cookies.isEmpty else {
-            return nil
-        }
-        if SessionKeychain.save(cookies) {
-            removeLegacySessionFile()
-            NSLog("Sunset: migrated the saved session to the macOS Keychain.")
-        } else {
-            // Keep session.json when the Keychain save fails so the user is not
-            // signed out.
-            NSLog("Sunset: couldn’t migrate the saved session to the macOS Keychain.")
-        }
-        return cookies
+        SessionKeychain.purgeLegacySessionFiles()
+        return SessionKeychain.load()
     }
 
     nonisolated static func saveCookies(_ cookies: [String: String]) {
         _ = SessionKeychain.save(cookies)
-        // Remove session.json after saving to the Keychain.
-        removeLegacySessionFile()
+        SessionKeychain.purgeLegacySessionFiles()
     }
 
     nonisolated static func clearStoredCookies() {
         SessionKeychain.clear()
-        removeLegacySessionFile()
-    }
-
-    private nonisolated static func removeLegacySessionFile() {
-        try? FileManager.default.removeItem(at: cookiesURL)
-    }
-
-    nonisolated static func normalizeCookies(data: Data) throws -> [String: String] {
-        let object = try JSONSerialization.jsonObject(with: data)
-
-        if let dictionary = object as? [String: String] {
-            return dictionary
-        }
-
-        if let array = object as? [[String: Any]] {
-            var result: [String: String] = [:]
-            for item in array {
-                if let name = item["name"] as? String,
-                   let value = item["value"] as? String {
-                    result[name] = value
-                }
-            }
-            return result
-        }
-
-        if let dictionary = object as? [String: Any] {
-            var result: [String: String] = [:]
-            for (key, value) in dictionary {
-                if let string = value as? String {
-                    result[key] = string
-                }
-            }
-            return result
-        }
-
-        throw BridgeError.invalidResponse("session.json must be a dictionary containing a Bluesky session string.")
+        SessionKeychain.purgeLegacySessionFiles()
     }
 }
 

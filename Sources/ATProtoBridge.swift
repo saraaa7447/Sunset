@@ -31,11 +31,66 @@ enum BridgeError: LocalizedError {
     }
 }
 
+/// Writer-preferring async readers-writer gate so local bookmark mutations
+/// (`bookmark`, `unbookmark`) never run concurrently with any other action.
+actor BridgeActionCoordinator {
+    private var activeReaders = 0
+    private var activeWriter = false
+    private var readerWaiters: [CheckedContinuation<Void, Never>] = []
+    private var writerWaiters: [CheckedContinuation<Void, Never>] = []
+
+    func acquireShared() async {
+        if !activeWriter && writerWaiters.isEmpty {
+            activeReaders += 1
+            return
+        }
+        await withCheckedContinuation { continuation in
+            readerWaiters.append(continuation)
+        }
+    }
+
+    func releaseShared() {
+        activeReaders = max(0, activeReaders - 1)
+        if activeReaders == 0 && !writerWaiters.isEmpty {
+            activeWriter = true
+            let next = writerWaiters.removeFirst()
+            next.resume()
+        }
+    }
+
+    func acquireExclusive() async {
+        if !activeWriter && activeReaders == 0 {
+            activeWriter = true
+            return
+        }
+        await withCheckedContinuation { continuation in
+            writerWaiters.append(continuation)
+        }
+    }
+
+    func releaseExclusive() {
+        activeWriter = false
+        if !writerWaiters.isEmpty {
+            activeWriter = true
+            let next = writerWaiters.removeFirst()
+            next.resume()
+        } else if !readerWaiters.isEmpty {
+            let waiters = readerWaiters
+            readerWaiters.removeAll()
+            activeReaders += waiters.count
+            for waiter in waiters {
+                waiter.resume()
+            }
+        }
+    }
+}
+
 /// Native Swift AT Protocol client implementing the Sunset RPC contract
 /// directly over URLSession without any Python runtime or child process.
 final class ATProtoBridge: @unchecked Sendable {
     let client = ATProtoClient()
     let publicCache = PublicJSONCache()
+    private let actionCoordinator = BridgeActionCoordinator()
     private let stateLock = NSLock()
     private var running = true
 
@@ -64,12 +119,34 @@ final class ATProtoBridge: @unchecked Sendable {
         }
         start()
 
+        let isExclusive = method == "bookmark" || method == "unbookmark"
+        if isExclusive {
+            await actionCoordinator.acquireExclusive()
+        } else {
+            await actionCoordinator.acquireShared()
+        }
+
         do {
             let result = try await dispatch(method: method, params: params)
+            if isExclusive {
+                await actionCoordinator.releaseExclusive()
+            } else {
+                await actionCoordinator.releaseShared()
+            }
             return result
         } catch is CancellationError {
+            if isExclusive {
+                await actionCoordinator.releaseExclusive()
+            } else {
+                await actionCoordinator.releaseShared()
+            }
             throw CancellationError()
         } catch {
+            if isExclusive {
+                await actionCoordinator.releaseExclusive()
+            } else {
+                await actionCoordinator.releaseShared()
+            }
             throw classifyBridgeError(error)
         }
     }
@@ -166,8 +243,8 @@ final class ATProtoBridge: @unchecked Sendable {
         return ATProtoSerializers.serializeUser(fetched, viewerDID: did)
     }
 
-    func bookmarkedURIs() -> Set<String> {
-        Set(ATProtoStorage.loadLocalBookmarks())
+    func bookmarkedURIs() async -> Set<String> {
+        await LocalBookmarkStore.shared.uriSet()
     }
 
     func resolveActor(_ actor: Any?) async throws -> String {
@@ -453,15 +530,7 @@ final class ATProtoBridge: @unchecked Sendable {
     }
 
     private func loadCookies(_ params: [String: Any]) async throws -> [String: Any] {
-        let url: URL
-        if let pathText = ATProtoHelpers.nonEmptyStr(params["path"]) {
-            url = URL(fileURLWithPath: (pathText as NSString).expandingTildeInPath)
-        } else {
-            url = ATProtoConstants.sessionFile
-        }
-        let payload = ATProtoStorage.readJSON(from: url)
-            ?? ATProtoStorage.readJSON(from: ATProtoConstants.legacySessionFile)
-        guard let sessionString = ATProtoStorage.sessionString(from: payload) else {
+        guard let sessionString = SessionKeychain.loadSessionString() else {
             return ["ok": false, "cookie_count": 0, "has_session": false]
         }
         return try await setCookies(["session": sessionString])
@@ -472,7 +541,7 @@ final class ATProtoBridge: @unchecked Sendable {
     private func homeTimeline(_ params: [String: Any]) async throws -> [String: Any] {
         let count = ATProtoHelpers.clampCount(params["count"], default: 40)
         let viewer = await viewerDID()
-        let bookmarks = bookmarkedURIs()
+        let bookmarks = await bookmarkedURIs()
         let response = try await client.xrpcGet(
             nsid: "app.bsky.feed.getTimeline",
             query: [("limit", String(count)), ("cursor", ATProtoHelpers.requestCursor(params))]
@@ -488,7 +557,7 @@ final class ATProtoBridge: @unchecked Sendable {
         let count = ATProtoHelpers.clampCount(params["count"], default: 40)
         let cursor = ATProtoHelpers.requestCursor(params)
         let viewer = await viewerDID()
-        var bookmarked = bookmarkedURIs()
+        var bookmarked = await bookmarkedURIs()
         var rawItems: [(Any, Any?)] = []
         var nextCursor: String? = nil
 
@@ -513,7 +582,7 @@ final class ATProtoBridge: @unchecked Sendable {
             }
             nextCursor = ATProtoHelpers.resultCursor(response)
         } catch let err as ATProtoError where err.isMethodNotFound {
-            let uris = ATProtoStorage.loadLocalBookmarks()
+            let uris = await LocalBookmarkStore.shared.uris()
             let fetched = await fetchSkeets(uris)
             rawItems = uris.compactMap { uri in fetched[uri].map { ($0, nil) } }
             nextCursor = nil
@@ -530,7 +599,7 @@ final class ATProtoBridge: @unchecked Sendable {
         }
         let count = ATProtoHelpers.clampCount(params["count"], default: 40)
         let viewer = await viewerDID()
-        let bookmarks = bookmarkedURIs()
+        let bookmarks = await bookmarkedURIs()
         let tab = ATProtoHelpers.str(params["tab"]).trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
 
         if tab == "people" {
@@ -635,7 +704,7 @@ final class ATProtoBridge: @unchecked Sendable {
             throw ATProtoError(message: "list_skeets requires a list_id.")
         }
         let viewer = await viewerDID()
-        let bookmarks = bookmarkedURIs()
+        let bookmarks = await bookmarkedURIs()
         let response = try await client.xrpcGet(
             nsid: "app.bsky.feed.getListFeed",
             query: [
@@ -1369,7 +1438,7 @@ final class ATProtoBridge: @unchecked Sendable {
         let actor = try await resolveActor(handle)
         let tab = ATProtoHelpers.firstStr(params, ["skeet_type", "filter"], default: "skeets").lowercased()
         let viewer = await viewerDID()
-        let bookmarks = bookmarkedURIs()
+        let bookmarks = await bookmarkedURIs()
         let count = ATProtoHelpers.clampCount(params["count"], default: 40)
         let cursor = ATProtoHelpers.requestCursor(params)
 
@@ -1416,7 +1485,7 @@ final class ATProtoBridge: @unchecked Sendable {
             throw ATProtoError(message: "skeet_detail requires a skeet_id.")
         }
         let viewer = await viewerDID()
-        let bookmarks = bookmarkedURIs()
+        let bookmarks = await bookmarkedURIs()
         let (uri, _, _) = try await resolveSkeet(skeetID, fallbackDID: viewer)
         let response = try await client.xrpcGet(
             nsid: "app.bsky.feed.getPostThread",

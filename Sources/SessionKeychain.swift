@@ -72,6 +72,27 @@ enum SessionKeychain {
         return addStatus == errSecSuccess
     }
 
+    static func loadSessionString() -> String? {
+        guard let cookies = load() else { return nil }
+        for key in ["session", "session_string", "auth_token", "ct0"] {
+            if let value = cookies[key]?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !value.isEmpty {
+                return value
+            }
+        }
+        return nil
+    }
+
+    @discardableResult
+    static func saveSessionString(_ sessionString: String) -> Bool {
+        let trimmed = sessionString.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            clear()
+            return true
+        }
+        return save(["session": trimmed])
+    }
+
     static func clear() {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
@@ -79,5 +100,21 @@ enum SessionKeychain {
             kSecAttrAccount as String: account
         ]
         SecItemDelete(query as CFDictionary)
+    }
+
+    /// Removes any leftover plaintext session files from older builds so
+    /// session tokens exist only in the macOS Keychain.
+    static func purgeLegacySessionFiles() {
+        let support = FileManager.default.urls(
+            for: .applicationSupportDirectory,
+            in: .userDomainMask
+        ).first ?? FileManager.default.homeDirectoryForCurrentUser
+        let directory = support.appendingPathComponent("Sunset", isDirectory: true)
+        for name in ["session.json", "cookies.json"] {
+            let url = directory.appendingPathComponent(name)
+            if FileManager.default.fileExists(atPath: url.path) {
+                try? FileManager.default.removeItem(at: url)
+            }
+        }
     }
 }

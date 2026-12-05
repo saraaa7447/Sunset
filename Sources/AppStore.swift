@@ -1192,9 +1192,7 @@ final class AppStore: ObservableObject {
             bookmarkedSkeets: bookmarkedSkeets,
             notifications: notifications,
             notificationsByFilter: filterCache,
-            conversations: conversations,
             lists: lists,
-            recentDMRecipients: recentDMRecipients,
             profiles: profiles,
             profileSkeets: profileSkeets,
             profileTabSkeets: profileTabSkeets,
@@ -1223,10 +1221,7 @@ final class AppStore: ObservableObject {
             notifications = all
         }
         recomputeUnreadNotificationCount()
-        conversations = snapshot.conversations
-        loadedConversationIDs = Set(conversations.map(\.id))
         lists = snapshot.lists
-        recentDMRecipients = snapshot.recentDMRecipients
         profiles = snapshot.profiles
         profileSkeets = snapshot.profileSkeets
         if (snapshot.repliesCacheVersion ?? 0) >= 2 {

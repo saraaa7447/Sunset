@@ -9,9 +9,7 @@ struct TabCacheSnapshot: Codable {
     var bookmarkedSkeets: [Skeet] = []
     var notifications: [NotificationItem] = []
     var notificationsByFilter: [String: [NotificationItem]] = [:]
-    var conversations: [Conversation] = []
     var lists: [SunsetList] = []
-    var recentDMRecipients: [Account] = []
     var profiles: [String: Account] = [:]
     var profileSkeets: [String: [Skeet]] = [:]
     var profileTabSkeets: [String: [Skeet]] = [:]
@@ -129,6 +127,12 @@ final class TabCacheStore {
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
         snapshots = (try? decoder.decode([String: TabCacheSnapshot].self, from: data)) ?? [:]
+
+        // Scrub legacy cached DM fields from older tab_cache.json files immediately.
+        if let raw = try? JSONSerialization.jsonObject(with: data) as? [String: [String: Any]],
+           raw.values.contains(where: { $0["conversations"] != nil || $0["recentDMRecipients"] != nil }) {
+            persistNow()
+        }
     }
 }
 
@@ -154,10 +158,19 @@ enum ScrollPositionStore {
         feed: String,
         itemID: String
     ) {
-        guard !itemID.isEmpty else { return }
+        guard !itemID.isEmpty, feed != "conversations" else { return }
         var values = UserDefaults.standard.dictionary(forKey: defaultsKey) ?? [:]
         values[key(accountID: accountID, feed: feed, scope: scope)] = itemID
         UserDefaults.standard.set(values, forKey: defaultsKey)
+    }
+
+    static func clearConversations() {
+        guard var values = UserDefaults.standard.dictionary(forKey: defaultsKey) else { return }
+        let before = values.count
+        values = values.filter { !$0.key.hasSuffix("|conversations") }
+        if values.count != before {
+            UserDefaults.standard.set(values, forKey: defaultsKey)
+        }
     }
 
     static func clear(
