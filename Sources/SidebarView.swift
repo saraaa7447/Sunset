@@ -201,6 +201,7 @@ private struct ComposeButton: View {
                 Image(systemName: "square.and.pencil")
                     .font(.system(size: 16, weight: .semibold))
                     .foregroundColor(Theme.accentForeground)
+                    .offset(x: -0.5, y: -1.5)
                     .frame(width: 40, height: 40)
                     .background(
                         RoundedRectangle(cornerRadius: 10, style: .continuous)

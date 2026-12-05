@@ -183,6 +183,15 @@ struct DetailPane: View {
             && model.selectedAboutAccount == nil
     }
 
+    private var toolbarLeadingSpacerWidth: CGFloat {
+        if model.selectedSkeet != nil {
+            // Place the Back button ~12pt inside the detail pane rather than
+            // adding the extra width that balances the trailing Home filter button.
+            return max(0, sidebarLayout.sidebarWidth - 91)
+        }
+        return max(0, sidebarLayout.sidebarWidth - 55)
+    }
+
     var body: some View {
         VStack(spacing: 0) {
             ZStack {
@@ -231,7 +240,7 @@ struct DetailPane: View {
                 ToolbarItem(placement: .navigation) {
                     if showSidebar {
                         Color.clear
-                            .frame(width: max(0, sidebarLayout.sidebarWidth - 55), height: 1)
+                            .frame(width: toolbarLeadingSpacerWidth, height: 1)
                             .allowsHitTesting(false)
                     }
                 }
@@ -240,7 +249,7 @@ struct DetailPane: View {
                 ToolbarItem(placement: .navigation) {
                     if showSidebar {
                         Color.clear
-                            .frame(width: max(0, sidebarLayout.sidebarWidth - 55), height: 1)
+                            .frame(width: toolbarLeadingSpacerWidth, height: 1)
                             .allowsHitTesting(false)
                     }
                 }
@@ -249,7 +258,7 @@ struct DetailPane: View {
             ToolbarItem(placement: .navigation) {
                 if showSidebar {
                     Color.clear
-                        .frame(width: max(0, sidebarLayout.sidebarWidth - 55), height: 1)
+                        .frame(width: toolbarLeadingSpacerWidth, height: 1)
                         .allowsHitTesting(false)
                 }
             }
