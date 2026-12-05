@@ -242,6 +242,9 @@ struct DetailPane: View {
             }
         }
         .toolbar {
+            ToolbarItem(placement: .automatic) {
+                Spacer()
+            }
             ToolbarItem(placement: .primaryAction) {
                 if isShowingHomeRoot {
                     TimelineFilterMenu(inToolbar: true)

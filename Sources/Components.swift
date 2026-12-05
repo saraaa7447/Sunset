@@ -187,6 +187,7 @@ struct HomeFeedTabStrip: View {
         }
         .pickerStyle(.segmented)
         .labelsHidden()
+        .tint(Theme.accent)
         .fixedSize()
     }
 }
