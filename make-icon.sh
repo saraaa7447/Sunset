@@ -2,15 +2,32 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")" && pwd)"
-SOURCE="${1:-$ROOT/../sunset.png}"
 RESOURCES="$ROOT/Resources"
+
+die() {
+  echo "error: $*" >&2
+  exit 1
+}
+
+usage() {
+  cat <<'EOF'
+Usage: ./make-icon.sh [source-image]
+
+Generate Resources/AppIcon.icns and Resources/AppLogo.png from a PNG or SVG source.
+Defaults to Resources/SunsetLogo.svg.
+EOF
+}
+
+if [ "${1:-}" = "-h" ] || [ "${1:-}" = "--help" ]; then
+  usage
+  exit 0
+fi
+
+SOURCE="${1:-$RESOURCES/SunsetLogo.svg}"
+[ -f "$SOURCE" ] || die "logo source not found at $SOURCE"
+
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
-
-if [ ! -f "$SOURCE" ]; then
-  echo "error: logo source not found at $SOURCE" >&2
-  exit 1
-fi
 
 # Allow an SVG source for convenience. qlmanage is available on every macOS
 # install and renders it at a useful resolution.
@@ -21,10 +38,7 @@ else
   RASTER="$SOURCE"
 fi
 
-if [ ! -f "$RASTER" ]; then
-  echo "error: could not rasterize $SOURCE" >&2
-  exit 1
-fi
+[ -f "$RASTER" ] || die "could not rasterize $SOURCE"
 
 xcrun swiftc "$ROOT/Tools/ComposeIcon.swift" -o "$TMP/ComposeIcon"
 

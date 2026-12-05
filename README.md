@@ -129,12 +129,12 @@ The archive can be cleared from the Archite tab in Settings.
 From the repository root:
 
 ```bash
-./Sunset/setup-python.sh
-./Sunset/build.sh
-open Sunset/build/Sunset.app
+./setup-python.sh
+./build.sh
+open build/Sunset.app
 ```
 
-`setup-python.sh` creates `Sunset/python/venv` and installs `atproto==0.0.75`. Override the interpreter with `SUNSET_PYTHON=/path/to/python3 ./Sunset/setup-python.sh`.
+`setup-python.sh` creates `python/venv` and installs `atproto==0.0.75`. Override the interpreter with `SUNSET_PYTHON=/path/to/python3 ./setup-python.sh`.
 
 For implementation details, build notes, the full architecture, current limitations, and the manual test checklist, see [DEVELOPMENT.md](DEVELOPMENT.md).
 
