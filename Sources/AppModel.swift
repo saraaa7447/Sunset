@@ -35,6 +35,16 @@ enum NavigationTarget {
     case profileConnections(Account, ProfileConnectionsTab)
 }
 
+private struct NavigationSnapshot {
+    let selectedPanel: Panel
+    let selectedSkeet: Skeet?
+    let selectedProfile: Account?
+    let selectedListName: String?
+    let selectedProfileConnections: ProfileConnectionsSelection?
+    let selectedAboutAccount: Account?
+    let selectedProfileTab: ProfileTab
+}
+
 enum DetailTransition {
     case push
     case pop
@@ -271,6 +281,9 @@ final class AppModel: ObservableObject {
     }
 
     @Published var toast: Toast?
+    @Published private(set) var isPullRefreshing = false
+    @Published private(set) var canGoForward = false
+    private var forwardNavigation: [NavigationSnapshot] = []
 
     init(persistsNavigation: Bool = true) {
         self.persistsNavigation = persistsNavigation
@@ -329,6 +342,64 @@ final class AppModel: ObservableObject {
         return .panel(selectedPanel)
     }
 
+    private var navigationSnapshot: NavigationSnapshot {
+        NavigationSnapshot(
+            selectedPanel: selectedPanel,
+            selectedSkeet: selectedSkeet,
+            selectedProfile: selectedProfile,
+            selectedListName: selectedListName,
+            selectedProfileConnections: selectedProfileConnections,
+            selectedAboutAccount: selectedAboutAccount,
+            selectedProfileTab: selectedProfileTab
+        )
+    }
+
+    private func clearForwardNavigation() {
+        guard !forwardNavigation.isEmpty else { return }
+        forwardNavigation.removeAll()
+        canGoForward = false
+    }
+
+    private func prefetchTarget(for snapshot: NavigationSnapshot) -> NavigationTarget {
+        if let account = snapshot.selectedAboutAccount {
+            return .profile(account, snapshot.selectedProfileTab)
+        }
+        if let selection = snapshot.selectedProfileConnections {
+            return .profileConnections(selection.account, selection.tab)
+        }
+        if let skeet = snapshot.selectedSkeet {
+            return .skeet(skeet)
+        }
+        if let profile = snapshot.selectedProfile {
+            return .profile(profile, snapshot.selectedProfileTab)
+        }
+        if let list = snapshot.selectedListName {
+            return .list(list)
+        }
+        return .panel(snapshot.selectedPanel)
+    }
+
+    private func restore(_ snapshot: NavigationSnapshot) {
+        selectedPanel = snapshot.selectedPanel
+        selectedProfileTab = snapshot.selectedProfileTab
+        selectedSkeet = snapshot.selectedSkeet
+        selectedProfile = snapshot.selectedProfile
+        selectedListName = snapshot.selectedListName
+        selectedProfileConnections = snapshot.selectedProfileConnections
+        selectedAboutAccount = snapshot.selectedAboutAccount
+        updateWindowTitle()
+    }
+
+    func beginPullToRefresh() -> Bool {
+        guard !isPullRefreshing else { return false }
+        isPullRefreshing = true
+        return true
+    }
+
+    func endPullToRefresh() {
+        isPullRefreshing = false
+    }
+
     /// Settings like the copied-link domain are app-wide. Windows read the
     /// latest values when they become key so links copy the same way.
     func refreshSharedSettings() {
@@ -360,6 +431,7 @@ final class AppModel: ObservableObject {
         // It should still close a detail view, and Profile should return to its Skeets tab.
         let resetsProfileTab = panel == .profile && selectedProfileTab != .skeets
         guard panel != selectedPanel || hasDetail || resetsProfileTab else { return }
+        clearForwardNavigation()
         navigationGate.beginNavigation()
         startPrefetch(.panel(panel))
         commitNavigation(.fade) {
@@ -398,6 +470,7 @@ final class AppModel: ObservableObject {
     }
 
     func openSkeet(_ skeet: Skeet) {
+        clearForwardNavigation()
         navigationGate.beginNavigation()
         startPrefetch(.skeet(skeet))
         commitNavigation(.push) {
@@ -441,6 +514,7 @@ final class AppModel: ObservableObject {
     }
 
     func openProfile(_ account: Account) {
+        clearForwardNavigation()
         navigationGate.beginNavigation()
         startPrefetch(.profile(account, .skeets))
         commitNavigation(.push) {
@@ -455,6 +529,7 @@ final class AppModel: ObservableObject {
     }
 
     func openProfileConnections(_ account: Account, tab: ProfileConnectionsTab) {
+        clearForwardNavigation()
         navigationGate.beginNavigation()
         startPrefetch(.profileConnections(account, tab))
         commitNavigation(.push) {
@@ -469,6 +544,7 @@ final class AppModel: ObservableObject {
     }
 
     func openAboutAccount(_ account: Account) {
+        clearForwardNavigation()
         navigationGate.beginNavigation()
         commitNavigation(.push) {
             self.selectedAboutAccount = account
@@ -481,6 +557,7 @@ final class AppModel: ObservableObject {
     }
 
     func openList(_ list: SunsetList) {
+        clearForwardNavigation()
         navigationGate.beginNavigation()
         startPrefetch(.list(list.name))
         commitNavigation(.push) {
@@ -496,6 +573,7 @@ final class AppModel: ObservableObject {
     func openSearch(query: String) {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
+        clearForwardNavigation()
         navigationGate.beginNavigation()
         startPrefetch(.search(trimmed))
         commitNavigation(.fade) {
@@ -513,6 +591,7 @@ final class AppModel: ObservableObject {
 
     func skeetWasDeleted(id: String) {
         guard selectedSkeet?.id == id else { return }
+        clearForwardNavigation()
         navigationGate.beginNavigation()
         startPrefetch(backTarget)
         commitNavigation(.pop) {
@@ -530,6 +609,8 @@ final class AppModel: ObservableObject {
 
     func goBack() {
         guard hasDetail else { return }
+        forwardNavigation.append(navigationSnapshot)
+        canGoForward = true
         navigationGate.beginNavigation()
         startPrefetch(backTarget)
         commitNavigation(.pop) {
@@ -546,6 +627,16 @@ final class AppModel: ObservableObject {
                 self.selectedListName = nil
             }
             self.updateWindowTitle()
+        }
+    }
+
+    func goForward() {
+        guard let snapshot = forwardNavigation.popLast() else { return }
+        canGoForward = !forwardNavigation.isEmpty
+        navigationGate.beginNavigation()
+        startPrefetch(prefetchTarget(for: snapshot))
+        commitNavigation(.push) {
+            self.restore(snapshot)
         }
     }
 

@@ -12,24 +12,34 @@ final class MainWindowController: NSObject, NSWindowDelegate {
 
     private let onFocus: (MainWindowController) -> Void
     private let onClose: (MainWindowController) -> Void
+    private let onRefresh: @MainActor () async -> Void
     private let restoredSavedFrame: Bool
 
-    private var swipeBackMonitor: Any?
-    private var swipeBackDistanceX: CGFloat = 0
-    private var swipeBackDistanceY: CGFloat = 0
-    private var isTrackingSwipeBack = false
-    private var didTriggerSwipeBack = false
+    private var scrollMonitor: Any?
+    private var swipeDistanceX: CGFloat = 0
+    private var swipeDistanceY: CGFloat = 0
+    private var isTrackingSwipe = false
+    private var didTriggerSwipe = false
     private var swipeBeganOverHorizontalScrollView = false
+    private var swipeBeganInSidebar = false
+
+    private weak var pullRefreshScrollView: NSScrollView?
+    private var pullRefreshDistanceX: CGFloat = 0
+    private var pullRefreshDistanceY: CGFloat = 0
+    private var isTrackingPullToRefresh = false
+    private var didTriggerPullToRefresh = false
 
     init(
         model: AppModel,
         rootView: AnyView,
         onFocus: @escaping (MainWindowController) -> Void,
-        onClose: @escaping (MainWindowController) -> Void
+        onClose: @escaping (MainWindowController) -> Void,
+        onRefresh: @escaping @MainActor () async -> Void
     ) {
         self.model = model
         self.onFocus = onFocus
         self.onClose = onClose
+        self.onRefresh = onRefresh
         self.window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 1180, height: 820),
             styleMask: [
@@ -63,7 +73,7 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         window.contentView = NSHostingView(rootView: rootView)
         window.delegate = self
         model.window = window
-        installSwipeBackMonitor()
+        installScrollMonitor()
     }
 
     func show(relativeTo previous: NSWindow? = nil) {
@@ -87,7 +97,7 @@ final class MainWindowController: NSObject, NSWindowDelegate {
 
     func windowWillClose(_ notification: Notification) {
         Self.saveFrame(window.frame)
-        removeSwipeBackMonitor()
+        removeScrollMonitor()
         onClose(self)
     }
 
@@ -99,26 +109,30 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         Self.saveFrame(window.frame)
     }
 
-    private func installSwipeBackMonitor() {
-        guard swipeBackMonitor == nil else { return }
-        swipeBackMonitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) {
+    private func installScrollMonitor() {
+        guard scrollMonitor == nil else { return }
+        scrollMonitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) {
             [weak self] event in
             guard let self else { return event }
-            return self.handleSwipeBack(event)
+            if self.handleHistorySwipe(event) == nil {
+                return nil
+            }
+            return self.handlePullToRefresh(event)
         }
     }
 
-    private func removeSwipeBackMonitor() {
-        if let swipeBackMonitor {
-            NSEvent.removeMonitor(swipeBackMonitor)
-            self.swipeBackMonitor = nil
+    private func removeScrollMonitor() {
+        if let scrollMonitor {
+            NSEvent.removeMonitor(scrollMonitor)
+            self.scrollMonitor = nil
         }
-        resetSwipeBack()
+        resetHistorySwipe()
+        resetPullToRefresh()
     }
 
-    /// A two-finger swipe to the right returns from the current detail page.
-    /// Views that scroll horizontally keep their own gesture.
-    private func handleSwipeBack(_ event: NSEvent) -> NSEvent? {
+    /// A two-finger swipe moves through navigation history. Right goes back,
+    /// left goes forward. Views that scroll horizontally keep their own gesture.
+    private func handleHistorySwipe(_ event: NSEvent) -> NSEvent? {
         guard event.window === window else { return event }
         guard window.isKeyWindow || window.isMainWindow else { return event }
         guard event.hasPreciseScrollingDeltas else { return event }
@@ -129,77 +143,87 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         if phase.contains(.began)
             || phase.contains(.mayBegin)
             || momentum.contains(.began) {
-            beginSwipeBack(event)
+            beginHistorySwipe(event)
         }
 
-        guard isTrackingSwipeBack else { return event }
+        guard isTrackingSwipe else { return event }
 
         if phase.contains(.cancelled) || momentum.contains(.cancelled) {
-            resetSwipeBack()
+            resetHistorySwipe()
             return event
         }
 
-        if didTriggerSwipeBack {
-            if isSwipeBackFinished(phase: phase, momentum: momentum) {
-                resetSwipeBack()
+        if didTriggerSwipe {
+            if isSwipeFinished(phase: phase, momentum: momentum) {
+                resetHistorySwipe()
             }
             return nil
         }
 
-        guard model.hasDetail, !swipeBeganOverHorizontalScrollView else {
-            resetSwipeBack()
+        guard (model.hasDetail || model.canGoForward),
+              !swipeBeganOverHorizontalScrollView,
+              !swipeBeganInSidebar else {
+            resetHistorySwipe()
             return event
         }
 
         guard event.modifierFlags.intersection(
             [.command, .option, .control, .shift]
         ).isEmpty else {
-            resetSwipeBack()
+            resetHistorySwipe()
             return event
         }
 
-        swipeBackDistanceX += event.scrollingDeltaX
-        swipeBackDistanceY += event.scrollingDeltaY
+        swipeDistanceX += event.scrollingDeltaX
+        swipeDistanceY += event.scrollingDeltaY
 
-        // A leftward or mostly vertical gesture stays with the content.
-        guard swipeBackDistanceX > 0 else {
-            if swipeBackDistanceX < -12 {
-                resetSwipeBack()
-            }
-            return event
-        }
-
-        let horizontal = abs(swipeBackDistanceX)
-        let vertical = abs(swipeBackDistanceY)
+        let horizontal = abs(swipeDistanceX)
+        let vertical = abs(swipeDistanceY)
         guard horizontal >= 80, horizontal > vertical * 1.5 else {
-            if isSwipeBackFinished(phase: phase, momentum: momentum) {
-                resetSwipeBack()
+            if isSwipeFinished(phase: phase, momentum: momentum) {
+                resetHistorySwipe()
             }
             return event
         }
 
-        didTriggerSwipeBack = true
-        model.goBack()
+        if swipeDistanceX > 0 {
+            guard model.hasDetail else {
+                resetHistorySwipe()
+                return event
+            }
+            didTriggerSwipe = true
+            model.goBack()
+        } else {
+            guard model.canGoForward else {
+                resetHistorySwipe()
+                return event
+            }
+            didTriggerSwipe = true
+            model.goForward()
+        }
         return nil
     }
 
-    private func beginSwipeBack(_ event: NSEvent) {
-        swipeBackDistanceX = 0
-        swipeBackDistanceY = 0
-        didTriggerSwipeBack = false
-        isTrackingSwipeBack = true
+    private func beginHistorySwipe(_ event: NSEvent) {
+        swipeDistanceX = 0
+        swipeDistanceY = 0
+        didTriggerSwipe = false
+        isTrackingSwipe = true
         swipeBeganOverHorizontalScrollView = isInsideHorizontalScrollView(event)
+        let point = window.contentView?.convert(event.locationInWindow, from: nil)
+        swipeBeganInSidebar = point.map(isPointInSidebar) ?? false
     }
 
-    private func resetSwipeBack() {
-        isTrackingSwipeBack = false
-        didTriggerSwipeBack = false
-        swipeBackDistanceX = 0
-        swipeBackDistanceY = 0
+    private func resetHistorySwipe() {
+        isTrackingSwipe = false
+        didTriggerSwipe = false
+        swipeDistanceX = 0
+        swipeDistanceY = 0
         swipeBeganOverHorizontalScrollView = false
+        swipeBeganInSidebar = false
     }
 
-    private func isSwipeBackFinished(
+    private func isSwipeFinished(
         phase: NSEvent.Phase,
         momentum: NSEvent.Phase
     ) -> Bool {
@@ -227,6 +251,139 @@ final class MainWindowController: NSObject, NSWindowDelegate {
             view = current.superview
         }
         return false
+    }
+
+    /// A downward pull at the top of the visible scroll view refreshes only
+    /// the screen on top. Horizontal scrollers and the sidebar keep their
+    /// own gestures.
+    private func handlePullToRefresh(_ event: NSEvent) -> NSEvent? {
+        guard event.window === window else { return event }
+        guard window.isKeyWindow || window.isMainWindow else { return event }
+        guard event.hasPreciseScrollingDeltas else { return event }
+
+        let phase = event.phase
+        let momentum = event.momentumPhase
+
+        if phase.contains(.began)
+            || phase.contains(.mayBegin)
+            || momentum.contains(.began) {
+            beginPullToRefresh(event)
+        }
+
+        guard isTrackingPullToRefresh else { return event }
+
+        if phase.contains(.cancelled) || momentum.contains(.cancelled) {
+            resetPullToRefresh()
+            return event
+        }
+
+        if didTriggerPullToRefresh {
+            if isSwipeFinished(phase: phase, momentum: momentum) {
+                resetPullToRefresh()
+            }
+            return event
+        }
+
+        guard !model.isPullRefreshing,
+              event.modifierFlags.intersection(
+                  [.command, .option, .control, .shift]
+              ).isEmpty else {
+            resetPullToRefresh()
+            return event
+        }
+
+        pullRefreshDistanceX += event.scrollingDeltaX
+        pullRefreshDistanceY += event.scrollingDeltaY
+
+        let vertical = abs(pullRefreshDistanceY)
+        let horizontal = abs(pullRefreshDistanceX)
+        guard pullRefreshDistanceY > 0,
+              vertical >= 70,
+              vertical > horizontal * 1.3,
+              let scrollView = pullRefreshScrollView,
+              isAtTop(scrollView) else {
+            if isSwipeFinished(phase: phase, momentum: momentum) {
+                resetPullToRefresh()
+            }
+            return event
+        }
+
+        didTriggerPullToRefresh = true
+        triggerPullToRefresh()
+        return event
+    }
+
+    private func beginPullToRefresh(_ event: NSEvent) {
+        isTrackingPullToRefresh = false
+        pullRefreshDistanceX = 0
+        pullRefreshDistanceY = 0
+        didTriggerPullToRefresh = false
+        pullRefreshScrollView = nil
+
+        guard !model.isPullRefreshing else { return }
+        guard let scrollView = pullRefreshTarget(for: event) else { return }
+        pullRefreshScrollView = scrollView
+        isTrackingPullToRefresh = true
+    }
+
+    private func resetPullToRefresh() {
+        isTrackingPullToRefresh = false
+        didTriggerPullToRefresh = false
+        pullRefreshDistanceX = 0
+        pullRefreshDistanceY = 0
+        pullRefreshScrollView = nil
+    }
+
+    private func pullRefreshTarget(for event: NSEvent) -> NSScrollView? {
+        guard let contentView = window.contentView else { return nil }
+        let point = contentView.convert(event.locationInWindow, from: nil)
+        if isPointInSidebar(point) { return nil }
+
+        var view = contentView.hitTest(point)
+        while let current = view {
+            if let scrollView = current as? NSScrollView {
+                let contentWidth = scrollView.documentView?.bounds.width ?? 0
+                let visibleWidth = scrollView.contentView.bounds.width
+                if contentWidth > visibleWidth + 1 {
+                    return nil
+                }
+                return isAtTop(scrollView) ? scrollView : nil
+            }
+            view = current.superview
+        }
+        return nil
+    }
+
+    private func isPointInSidebar(_ point: NSPoint) -> Bool {
+        let showsSidebar = UserDefaults.standard.object(
+            forKey: DefaultsKey.showSidebar
+        ) as? Bool ?? true
+        guard showsSidebar else { return false }
+        return point.x < model.sidebarLayout.sidebarWidth
+    }
+
+    private func isAtTop(_ scrollView: NSScrollView) -> Bool {
+        guard let documentView = scrollView.documentView else { return true }
+        let documentHeight = documentView.bounds.height
+        let visibleHeight = scrollView.contentView.bounds.height
+        guard documentHeight > visibleHeight + 1 else { return true }
+
+        let origin = scrollView.contentView.bounds.origin.y
+        let inset = max(0, scrollView.contentInsets.top)
+        if documentView.isFlipped {
+            return origin <= inset + 2
+        }
+        let maximumOrigin = documentHeight - visibleHeight
+        return origin >= maximumOrigin - inset - 2
+    }
+
+    private func triggerPullToRefresh() {
+        guard model.beginPullToRefresh() else { return }
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            await self.onRefresh()
+            self.model.endPullToRefresh()
+        }
     }
 
     private static func saveFrame(_ frame: NSRect) {
