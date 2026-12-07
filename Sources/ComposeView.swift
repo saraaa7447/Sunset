@@ -59,6 +59,7 @@ final class ComposeController: ObservableObject {
     private let model: AppModel
     private let live: LiveDataController
     private let onClose: () -> Void
+    private let onSent: (() -> Void)?
 
     @Published var text = ""
     @Published var attachments: [ComposeAttachment] = []
@@ -78,7 +79,8 @@ final class ComposeController: ObservableObject {
         quote: Skeet?,
         draft: SkeetDraft? = nil,
         editing: Skeet? = nil,
-        onClose: @escaping () -> Void
+        onClose: @escaping () -> Void,
+        onSent: (() -> Void)? = nil
     ) {
         self.store = store
         self.model = model
@@ -122,6 +124,7 @@ final class ComposeController: ObservableObject {
             )
         }
         self.onClose = onClose
+        self.onSent = onSent
 
         if let editing {
             text = editing.displayText
@@ -164,7 +167,8 @@ final class ComposeController: ObservableObject {
         model: AppModel,
         live: LiveDataController,
         sessionState: ComposeSessionState,
-        onClose: @escaping () -> Void
+        onClose: @escaping () -> Void,
+        onSent: (() -> Void)? = nil
     ) {
         self.store = store
         self.model = model
@@ -180,6 +184,7 @@ final class ComposeController: ObservableObject {
         self.draftQuoteDisplay = sessionState.quoteDisplay
         self.draftCreatedAt = sessionState.draftCreatedAt
         self.onClose = onClose
+        self.onSent = onSent
         self.text = sessionState.text
         self.poll = sessionState.poll
 
@@ -892,7 +897,11 @@ final class ComposeController: ObservableObject {
                 do {
                     try await live.editSkeet(editingSkeet, text: body)
                     skeetingStatus = nil
-                    onClose()
+                    if let onSent {
+                        onSent()
+                    } else {
+                        onClose()
+                    }
                 } catch {
                     self.error = error.localizedDescription
                     skeetingStatus = nil
@@ -963,7 +972,11 @@ final class ComposeController: ObservableObject {
                 } else {
                     model.showToast(successMessage)
                 }
-                onClose()
+                if let onSent {
+                    onSent()
+                } else {
+                    onClose()
+                }
             } catch {
                 self.error = error.localizedDescription
                 skeetingStatus = nil
