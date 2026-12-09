@@ -428,6 +428,19 @@ final class LiveDataController: ObservableObject {
         await refreshInBackground(model: model)
     }
 
+    /// Refreshes only the screen the window is showing. Pull-to-refresh uses
+    /// this so other cached panels and feeds stay untouched.
+    func refreshCurrentScreen(model: AppModel? = nil) async {
+        guard connected,
+              let context = model ?? self.model else {
+            return
+        }
+        lastBackgroundRefresh = Date()
+        let navigationToken = context.navigationGate.generation
+        await refreshActiveContent(stageNewSkeets: true, model: context)
+        guard context.navigationGate.isCurrent(navigationToken) else { return }
+    }
+
     func refreshSelectedHomeFeed(
         model: AppModel? = nil,
         stageNewSkeets: Bool = true
@@ -521,6 +534,8 @@ final class LiveDataController: ObservableObject {
             )
             if !query.isEmpty {
                 await search(query: query, tab: activeSearchTab, showLoading: false)
+            } else {
+                await refreshTrends()
             }
         case .more:
             break
@@ -2545,6 +2560,12 @@ final class LiveDataController: ObservableObject {
         activeSearchQuery = ""
         removeSearchPagination()
         store.clearSearchResults()
+    }
+
+    func refreshTrends() async {
+        guard connected else { return }
+        trendsLoaded = false
+        await loadTrendsIfNeeded()
     }
 
     /// Trending topics load once per session. A failed attempt can retry the

@@ -8,6 +8,7 @@ final class DirectMessageController: ObservableObject {
     private let model: AppModel
     private let live: LiveDataController
     private let onClose: () -> Void
+    private let onSent: (() -> Void)?
 
     @Published var recipient = ""
     @Published var text = ""
@@ -23,13 +24,15 @@ final class DirectMessageController: ObservableObject {
         model: AppModel,
         live: LiveDataController,
         prefilledText: String = "",
-        onClose: @escaping () -> Void
+        onClose: @escaping () -> Void,
+        onSent: (() -> Void)? = nil
     ) {
         self.store = store
         self.model = model
         self.live = live
         self.text = prefilledText
         self.onClose = onClose
+        self.onSent = onSent
     }
 
     var currentAccount: Account {
@@ -228,7 +231,11 @@ final class DirectMessageController: ObservableObject {
                     media: mediaPayload
                 )
                 model.showToast("Message sent")
-                onClose()
+                if let onSent {
+                    onSent()
+                } else {
+                    onClose()
+                }
             } catch {
                 self.error = error.localizedDescription
                 isSending = false

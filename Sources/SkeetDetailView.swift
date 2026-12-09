@@ -146,6 +146,12 @@ struct SkeetDetailView: View {
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
+                    PullToRefreshHeader(
+                        progress: model.pullToRefreshProgress,
+                        isReady: model.isPullToRefreshReady,
+                        isRefreshing: model.isPullRefreshing
+                    )
+
                     let ancestors = ancestorChain
                     if !ancestors.isEmpty {
                         LazyVStack(alignment: .leading, spacing: 0) {

@@ -147,6 +147,16 @@ struct ImageViewerView: View {
                 isHovering = hovering
             }
         )
+        .background(
+            ImageViewerSwipeMonitor(
+                isEnabled: media.count > 1
+                    && !(requiresSensitiveWarning && !isSensitiveRevealed)
+                    && !isZoomed,
+                onPrevious: { model.showPrevious() },
+                onNext: { model.showNext() }
+            )
+            .frame(width: 0, height: 0)
+        )
         .contentShape(Rectangle())
         .contextMenu {
             if let media = currentMedia,
@@ -739,6 +749,7 @@ private struct ZoomablePhotoView: View {
     @StateObject private var state = ZoomState()
     @StateObject private var liveText = LiveTextImageModel()
     @State private var scrollMonitor: Any?
+    @State private var smartZoomMonitor: Any?
     @State private var hostWindow: NSWindow?
     @State private var enabledBox = EnabledBox()
 
@@ -786,7 +797,7 @@ private struct ZoomablePhotoView: View {
         }
         .onAppear {
             enabledBox.isEnabled = isEnabled
-            installScrollMonitorIfNeeded()
+            installEventMonitorsIfNeeded()
         }
         .onChange(of: state.scale) { _, _ in
             syncZoomed()
@@ -804,11 +815,11 @@ private struct ZoomablePhotoView: View {
             }
         }
         .onChange(of: hostWindow) { _, _ in
-            installScrollMonitorIfNeeded()
+            installEventMonitorsIfNeeded()
         }
         .onDisappear {
             liveText.cancel()
-            removeScrollMonitor()
+            removeEventMonitors()
         }
     }
 
@@ -909,36 +920,119 @@ private struct ZoomablePhotoView: View {
         }
     }
 
-    private func installScrollMonitorIfNeeded() {
-        guard scrollMonitor == nil, let window = hostWindow else { return }
-        scrollMonitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { [weak window, weak state, weak enabledBox] event in
-            guard let window, let state, let enabledBox else { return event }
-            guard enabledBox.isEnabled else { return event }
-            guard let eventWindow = event.window, eventWindow === window else { return event }
-            guard eventWindow.isKeyWindow || eventWindow.isMainWindow else { return event }
+    private func installEventMonitorsIfNeeded() {
+        guard let window = hostWindow else { return }
 
-            let delta = event.hasPreciseScrollingDeltas
-                ? event.scrollingDeltaY
-                : event.scrollingDeltaY * 10
-            guard abs(delta) > 0.01 else { return event }
+        if scrollMonitor == nil {
+            scrollMonitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) {
+                [weak window, weak state, weak enabledBox] event in
+                guard let window, let state, let enabledBox else { return event }
+                guard enabledBox.isEnabled else { return event }
+                guard let eventWindow = event.window, eventWindow === window else {
+                    return event
+                }
+                guard eventWindow.isKeyWindow || eventWindow.isMainWindow else {
+                    return event
+                }
+                guard event.modifierFlags.intersection(
+                    [.command, .option, .control, .shift]
+                ).isEmpty else {
+                    return event
+                }
 
-            let factor = exp(delta * 0.01)
-            let next = min(max(1, state.scale * factor), 8)
-            if next <= 1.01 {
-                state.reset(animated: false)
-            } else {
-                state.scale = next
-                state.lastOffset = state.offset
-                state.lastScale = 1
+                let precise = event.hasPreciseScrollingDeltas
+                let deltaX = precise
+                    ? event.scrollingDeltaX
+                    : event.scrollingDeltaX * 10
+                let deltaY = precise
+                    ? event.scrollingDeltaY
+                    : event.scrollingDeltaY * 10
+
+                if state.isZoomed {
+                    guard abs(deltaX) > 0.01 || abs(deltaY) > 0.01 else {
+                        return event
+                    }
+                    state.offset = CGSize(
+                        width: state.offset.width + deltaX,
+                        height: state.offset.height + deltaY
+                    )
+                    state.lastOffset = state.offset
+                    state.lastScale = 1
+                    return nil
+                }
+
+                // Horizontal swipes belong to the viewer, while a mostly
+                // vertical scroll still zooms.
+                guard abs(deltaY) > abs(deltaX) * 1.2,
+                      abs(deltaY) > 0.01 else {
+                    return event
+                }
+
+                let factor = exp(deltaY * 0.01)
+                let next = min(max(1, state.scale * factor), 8)
+                if next <= 1.01 {
+                    state.reset(animated: false)
+                } else {
+                    state.scale = next
+                    state.lastOffset = state.offset
+                    state.lastScale = 1
+                }
+                return event
             }
-            return event
+        }
+
+        if smartZoomMonitor == nil {
+            smartZoomMonitor = NSEvent.addLocalMonitorForEvents(
+                matching: .smartMagnify
+            ) { [weak window, weak state, weak enabledBox] event in
+                guard let window, let state, let enabledBox else { return event }
+                guard enabledBox.isEnabled else { return event }
+                guard let eventWindow = event.window, eventWindow === window else {
+                    return event
+                }
+                guard eventWindow.isKeyWindow || eventWindow.isMainWindow else {
+                    return event
+                }
+
+                if state.isZoomed {
+                    state.reset(animated: true)
+                    return nil
+                }
+
+                guard let contentView = window.contentView else { return event }
+                let location = contentView.convert(
+                    event.locationInWindow,
+                    from: nil
+                )
+                let center = NSPoint(
+                    x: contentView.bounds.midX,
+                    y: contentView.bounds.midY
+                )
+                let maxX = max(1, contentView.bounds.width / 2)
+                let maxY = max(1, contentView.bounds.height / 2)
+                let x = min(max(location.x - center.x, -maxX), maxX)
+                let y = min(max(center.y - location.y, -maxY), maxY)
+                let target = CGSize(width: -x, height: -y)
+
+                withAnimation(.easeInOut(duration: 0.2)) {
+                    state.scale = 2
+                    state.offset = target
+                    state.lastScale = 1
+                    state.lastOffset = target
+                }
+                return nil
+            }
         }
     }
 
-    private func removeScrollMonitor() {
+    private func removeEventMonitors() {
         if let monitor = scrollMonitor {
             NSEvent.removeMonitor(monitor)
             scrollMonitor = nil
+        }
+        if let monitor = smartZoomMonitor {
+            NSEvent.removeMonitor(monitor)
+            smartZoomMonitor = nil
         }
     }
 
@@ -975,6 +1069,159 @@ private struct ZoomablePhotoView: View {
         }
         .aspectRatio(16.0 / 10.0, contentMode: .fit)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
+
+private struct ImageViewerSwipeMonitor: NSViewRepresentable {
+    var isEnabled: Bool
+    var onPrevious: () -> Void
+    var onNext: () -> Void
+
+    func makeNSView(context: Context) -> SwipeMonitorView {
+        let view = SwipeMonitorView()
+        view.isEnabled = isEnabled
+        view.onPrevious = onPrevious
+        view.onNext = onNext
+        return view
+    }
+
+    func updateNSView(_ nsView: SwipeMonitorView, context: Context) {
+        nsView.isEnabled = isEnabled
+        nsView.onPrevious = onPrevious
+        nsView.onNext = onNext
+    }
+}
+
+private final class SwipeMonitorView: NSView {
+    var isEnabled = false
+    var onPrevious: (() -> Void)?
+    var onNext: (() -> Void)?
+
+    private var monitor: Any?
+    private var distanceX: CGFloat = 0
+    private var distanceY: CGFloat = 0
+    private var isTracking = false
+    private var didTrigger = false
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window == nil {
+            removeMonitor()
+        } else {
+            installMonitorIfNeeded()
+        }
+    }
+
+    deinit {
+        if let monitor {
+            NSEvent.removeMonitor(monitor)
+        }
+    }
+
+    private func installMonitorIfNeeded() {
+        guard monitor == nil else { return }
+        monitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) {
+            [weak self] event in
+            guard let self else { return event }
+            return self.handle(event)
+        }
+    }
+
+    private func removeMonitor() {
+        if let monitor {
+            NSEvent.removeMonitor(monitor)
+            self.monitor = nil
+        }
+        reset()
+    }
+
+    /// A horizontal two-finger swipe moves between media while the photo is
+    /// not zoomed. Zoomed photos use the same scroll for panning instead.
+    private func handle(_ event: NSEvent) -> NSEvent? {
+        guard isEnabled else {
+            reset()
+            return event
+        }
+        guard let window, event.window === window else { return event }
+        guard window.isKeyWindow || window.isMainWindow else { return event }
+        guard event.hasPreciseScrollingDeltas else { return event }
+
+        let phase = event.phase
+        let momentum = event.momentumPhase
+
+        if phase.contains(.began)
+            || phase.contains(.mayBegin)
+            || momentum.contains(.began) {
+            begin()
+        }
+
+        guard isTracking else { return event }
+
+        if phase.contains(.cancelled) || momentum.contains(.cancelled) {
+            reset()
+            return event
+        }
+
+        if didTrigger {
+            if isFinished(phase: phase, momentum: momentum) {
+                reset()
+            }
+            return nil
+        }
+
+        guard event.modifierFlags.intersection(
+            [.command, .option, .control, .shift]
+        ).isEmpty else {
+            reset()
+            return event
+        }
+
+        distanceX += event.scrollingDeltaX
+        distanceY += event.scrollingDeltaY
+
+        let horizontal = abs(distanceX)
+        let vertical = abs(distanceY)
+        guard horizontal >= 60, horizontal > vertical * 1.5 else {
+            if isFinished(phase: phase, momentum: momentum) {
+                reset()
+            }
+            return event
+        }
+
+        didTrigger = true
+        if distanceX > 0 {
+            onPrevious?()
+        } else {
+            onNext?()
+        }
+        return nil
+    }
+
+    private func begin() {
+        distanceX = 0
+        distanceY = 0
+        didTrigger = false
+        isTracking = true
+    }
+
+    private func reset() {
+        distanceX = 0
+        distanceY = 0
+        isTracking = false
+        didTrigger = false
+    }
+
+    private func isFinished(
+        phase: NSEvent.Phase,
+        momentum: NSEvent.Phase
+    ) -> Bool {
+        if phase.contains(.ended) || phase.contains(.cancelled) {
+            return true
+        }
+        if momentum.contains(.ended) || momentum.contains(.cancelled) {
+            return true
+        }
+        return phase.isEmpty && momentum.isEmpty
     }
 }
 

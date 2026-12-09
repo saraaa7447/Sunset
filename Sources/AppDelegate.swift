@@ -96,6 +96,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             },
             onClose: { [weak self] controller in
                 self?.mainWindowClosed(controller)
+            },
+            onRefresh: { [weak self, weak model] in
+                guard let self, let model else { return }
+                await self.live.refreshCurrentScreen(model: model)
             }
         )
 
@@ -506,6 +510,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             action: #selector(goBack(_:)),
             keyEquivalent: "["
         )
+        navigateMenu.addItem(
+            withTitle: "Forward",
+            action: #selector(goForward(_:)),
+            keyEquivalent: "]"
+        )
         let topItem = navigateMenu.addItem(
             withTitle: "Top",
             action: #selector(scrollToTop(_:)),
@@ -639,6 +648,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         activeModel.goBack()
     }
 
+    @objc private func goForward(_ sender: Any?) {
+        guard live.isAuthenticated else { return }
+        activeModel.goForward()
+    }
+
     @objc private func scrollToTop(_ sender: Any?) {
         // SwiftUI handles keyboard scrolling, so this menu command does nothing.
     }
@@ -671,6 +685,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         if menuItem.action == #selector(sendSkeet(_:)) {
             return live.isAuthenticated && windows.canSendActiveCompose
         }
+        if menuItem.action == #selector(goForward(_:)) {
+            return live.isAuthenticated && activeModel.canGoForward
+        }
         guard !live.isAuthenticated, let action = menuItem.action else {
             return true
         }
@@ -688,7 +705,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
              #selector(refreshTimeline(_:)),
              #selector(showSearch(_:)),
              #selector(showPanel(_:)),
-             #selector(goBack(_:)):
+             #selector(goBack(_:)),
+             #selector(goForward(_:)):
             return false
         default:
             return true

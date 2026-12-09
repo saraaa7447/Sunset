@@ -260,6 +260,9 @@ final class WindowCoordinator: NSObject, ObservableObject, NSWindowDelegate {
             sessionState: state,
             onClose: { [weak self] in
                 self?.forceCloseCompose(sessionID: state.id)
+            },
+            onSent: { [weak self] in
+                self?.sendComposeAway(sessionID: state.id)
             }
         )
 
@@ -409,6 +412,9 @@ final class WindowCoordinator: NSObject, ObservableObject, NSWindowDelegate {
             editing: editing,
             onClose: { [weak self] in
                 self?.forceCloseCompose(sessionID: sessionID)
+            },
+            onSent: { [weak self] in
+                self?.sendComposeAway(sessionID: sessionID)
             }
         )
 
@@ -478,6 +484,13 @@ final class WindowCoordinator: NSObject, ObservableObject, NSWindowDelegate {
             session.altTextEditorWindow = nil
             window.delegate = nil
             window.close()
+        }
+    }
+
+    private func sendComposeAway(sessionID: UUID) {
+        guard let session = composeSessions[sessionID] else { return }
+        ComposeSwoosh.animateAndClose(window: session.window) { [weak self] in
+            self?.forceCloseCompose(sessionID: sessionID)
         }
     }
 
@@ -566,6 +579,9 @@ final class WindowCoordinator: NSObject, ObservableObject, NSWindowDelegate {
             prefilledText: prefilledText,
             onClose: { [weak self] in
                 self?.closeDirectMessage()
+            },
+            onSent: { [weak self] in
+                self?.sendDirectMessageAway()
             }
         )
         directMessageController = controller
@@ -609,6 +625,13 @@ final class WindowCoordinator: NSObject, ObservableObject, NSWindowDelegate {
         directMessageWindow = window
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
+    }
+
+    private func sendDirectMessageAway() {
+        guard let window = directMessageWindow else { return }
+        ComposeSwoosh.animateAndClose(window: window) { [weak self] in
+            self?.closeDirectMessage()
+        }
     }
 
     func closeDirectMessage() {
