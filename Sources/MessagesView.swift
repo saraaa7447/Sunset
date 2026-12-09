@@ -90,6 +90,12 @@ struct MessagesView: View {
 
             ScrollView {
                 LazyVStack(spacing: 0) {
+                    PullToRefreshHeader(
+                        progress: model.pullToRefreshProgress,
+                        isReady: model.isPullToRefreshReady,
+                        isRefreshing: model.isPullRefreshing
+                    )
+
                     if store.conversations.isEmpty {
                         emptyState
                     } else {

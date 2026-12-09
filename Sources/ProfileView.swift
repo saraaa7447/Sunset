@@ -198,6 +198,12 @@ struct ProfileView: View {
             ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(spacing: 0) {
+                        PullToRefreshHeader(
+                            progress: model.pullToRefreshProgress,
+                            isReady: model.isPullToRefreshReady,
+                            isRefreshing: model.isPullRefreshing
+                        )
+
                         Color.clear
                             .frame(height: 1)
                             .id(profileTopID)

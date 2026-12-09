@@ -6,6 +6,11 @@ import SwiftUI
 @MainActor
 final class MainWindowController: NSObject, NSWindowDelegate {
     private static let frameDefaultsKey = "Sunset.mainWindowFrame"
+    private static let pullRefreshThreshold: CGFloat = 70
+    private static let pullRefreshMaximum: CGFloat = 92
+    private static let pullRefreshIdentifier = NSUserInterfaceItemIdentifier(
+        PullToRefreshScroll.identifier
+    )
 
     let window: NSWindow
     let model: AppModel
@@ -27,7 +32,7 @@ final class MainWindowController: NSObject, NSWindowDelegate {
     private var pullRefreshDistanceX: CGFloat = 0
     private var pullRefreshDistanceY: CGFloat = 0
     private var isTrackingPullToRefresh = false
-    private var didTriggerPullToRefresh = false
+    private var isPullingToRefresh = false
 
     init(
         model: AppModel,
@@ -253,9 +258,9 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         return false
     }
 
-    /// A downward pull at the top of the visible scroll view refreshes only
-    /// the screen on top. Horizontal scrollers and the sidebar keep their
-    /// own gestures.
+    /// A downward pull at the top of a timeline refreshes only the screen on
+    /// top. While the pull is active its events are consumed, so the native
+    /// rubberband never starts and the growing header owns the revealed space.
     private func handlePullToRefresh(_ event: NSEvent) -> NSEvent? {
         guard event.window === window else { return event }
         guard window.isKeyWindow || window.isMainWindow else { return event }
@@ -264,71 +269,127 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         let phase = event.phase
         let momentum = event.momentumPhase
 
-        if phase.contains(.began)
-            || phase.contains(.mayBegin)
-            || momentum.contains(.began) {
+        if !momentum.isEmpty {
+            if isPullingToRefresh {
+                finishPullToRefresh()
+            } else {
+                resetPullToRefresh()
+            }
+            return event
+        }
+
+        if phase.contains(.began) || phase.contains(.mayBegin) {
+            beginPullToRefresh(event)
+        } else if !isTrackingPullToRefresh,
+                  !phase.contains(.ended),
+                  !phase.contains(.cancelled),
+                  phase.contains(.changed),
+                  event.scrollingDeltaY > 0 {
             beginPullToRefresh(event)
         }
 
         guard isTrackingPullToRefresh else { return event }
 
-        if phase.contains(.cancelled) || momentum.contains(.cancelled) {
+        if phase.contains(.cancelled) {
+            let consumed = isPullingToRefresh
             resetPullToRefresh()
-            return event
+            return consumed ? nil : event
         }
 
-        if didTriggerPullToRefresh {
-            if isSwipeFinished(phase: phase, momentum: momentum) {
-                resetPullToRefresh()
-            }
+        if phase.contains(.ended) {
+            let consumed = isPullingToRefresh
+            finishPullToRefresh()
+            return consumed ? nil : event
+        }
+
+        // Mouse wheels do not send phases, so they cannot begin or finish a
+        // pull reliably. Leave them to the scroll view.
+        if phase.isEmpty {
+            resetPullToRefresh()
             return event
         }
 
         guard !model.isPullRefreshing,
               event.modifierFlags.intersection(
                   [.command, .option, .control, .shift]
-              ).isEmpty else {
+              ).isEmpty,
+              let scrollView = pullRefreshScrollView,
+              isAtTop(scrollView) else {
+            let consumed = isPullingToRefresh
+            resetPullToRefresh()
+            return consumed ? nil : event
+        }
+        scrollView.verticalScrollElasticity = .none
+
+        pullRefreshDistanceX += event.scrollingDeltaX
+        pullRefreshDistanceY = min(
+            pullRefreshDistanceY + event.scrollingDeltaY,
+            Self.pullRefreshMaximum
+        )
+
+        let horizontal = abs(pullRefreshDistanceX)
+        let vertical = pullRefreshDistanceY
+
+        if !isPullingToRefresh {
+            guard vertical > 0, vertical > horizontal * 1.2 else {
+                resetPullToRefresh()
+                return event
+            }
+            isPullingToRefresh = true
+        }
+
+        guard horizontal <= vertical * 1.2 else {
             resetPullToRefresh()
             return event
         }
 
-        pullRefreshDistanceX += event.scrollingDeltaX
-        pullRefreshDistanceY += event.scrollingDeltaY
-
-        let vertical = abs(pullRefreshDistanceY)
-        let horizontal = abs(pullRefreshDistanceX)
-        guard pullRefreshDistanceY > 0,
-              vertical >= 70,
-              vertical > horizontal * 1.3,
-              let scrollView = pullRefreshScrollView,
-              isAtTop(scrollView) else {
-            if isSwipeFinished(phase: phase, momentum: momentum) {
-                resetPullToRefresh()
-            }
+        // Reversing past the top hands the rest of the gesture back to the
+        // list so it can scroll into the feed without an extra lift.
+        guard vertical > 0 else {
+            resetPullToRefresh()
             return event
         }
 
-        didTriggerPullToRefresh = true
-        triggerPullToRefresh()
-        return event
+        model.updatePullToRefresh(
+            progress: vertical,
+            ready: vertical >= Self.pullRefreshThreshold
+        )
+        return nil
     }
 
     private func beginPullToRefresh(_ event: NSEvent) {
-        isTrackingPullToRefresh = false
+        guard !model.isPullRefreshing else { return }
+
+        guard let scrollView = pullRefreshTarget(for: event) else {
+            resetPullToRefresh()
+            return
+        }
+        pullRefreshScrollView = scrollView
         pullRefreshDistanceX = 0
         pullRefreshDistanceY = 0
-        didTriggerPullToRefresh = false
-        pullRefreshScrollView = nil
-
-        guard !model.isPullRefreshing else { return }
-        guard let scrollView = pullRefreshTarget(for: event) else { return }
-        pullRefreshScrollView = scrollView
+        isPullingToRefresh = false
         isTrackingPullToRefresh = true
     }
 
     private func resetPullToRefresh() {
+        clearPullTracking()
+        model.cancelPullToRefresh()
+    }
+
+    private func finishPullToRefresh() {
+        let shouldRefresh = isPullingToRefresh
+            && model.isPullToRefreshReady
+        clearPullTracking()
+        if shouldRefresh {
+            triggerPullToRefresh()
+        } else {
+            model.cancelPullToRefresh()
+        }
+    }
+
+    private func clearPullTracking() {
         isTrackingPullToRefresh = false
-        didTriggerPullToRefresh = false
+        isPullingToRefresh = false
         pullRefreshDistanceX = 0
         pullRefreshDistanceY = 0
         pullRefreshScrollView = nil
@@ -342,6 +403,10 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         var view = contentView.hitTest(point)
         while let current = view {
             if let scrollView = current as? NSScrollView {
+                guard scrollView.identifier == Self.pullRefreshIdentifier else {
+                    return nil
+                }
+                scrollView.verticalScrollElasticity = .none
                 let contentWidth = scrollView.documentView?.bounds.width ?? 0
                 let visibleWidth = scrollView.contentView.bounds.width
                 if contentWidth > visibleWidth + 1 {
@@ -368,6 +433,10 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         let visibleHeight = scrollView.contentView.bounds.height
         guard documentHeight > visibleHeight + 1 else { return true }
 
+        if let scroller = scrollView.verticalScroller, scroller.isEnabled {
+            return scroller.floatValue <= 0.01
+        }
+
         let origin = scrollView.contentView.bounds.origin.y
         let inset = max(0, scrollView.contentInsets.top)
         if documentView.isFlipped {
@@ -382,6 +451,7 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         Task { @MainActor [weak self] in
             guard let self else { return }
             await self.onRefresh()
+            self.model.requestShowNewSkeets()
             self.model.endPullToRefresh()
         }
     }

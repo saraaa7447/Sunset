@@ -213,41 +213,6 @@ struct DetailPane: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .clipped()
-            .overlay(alignment: .top) {
-                if model.isPullRefreshing {
-                    HStack(spacing: 8) {
-                        ProgressView()
-                            .controlSize(.small)
-                            .tint(Theme.accent)
-
-                        Text("Refreshing…")
-                            .font(Theme.inter(12, weight: .semibold))
-                            .foregroundColor(Theme.textPrimary)
-                    }
-                    .padding(.horizontal, 12)
-                    .frame(height: 30)
-                    .background(
-                        Capsule()
-                            .fill(Theme.contentBackground)
-                            .shadow(
-                                color: .black.opacity(0.16),
-                                radius: 10,
-                                y: 3
-                            )
-                    )
-                    .overlay {
-                        Capsule()
-                            .strokeBorder(Theme.chromeSeparator, lineWidth: 1)
-                    }
-                    .padding(.top, 8)
-                    .transition(.move(edge: .top).combined(with: .opacity))
-                    .allowsHitTesting(false)
-                }
-            }
-            .animation(
-                .easeOut(duration: 0.18),
-                value: model.isPullRefreshing
-            )
         }
         .background(Theme.contentBackground)
         .overlay(alignment: .bottom) {

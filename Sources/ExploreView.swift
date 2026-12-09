@@ -113,6 +113,12 @@ struct ExploreView: View {
                     noResults
                 } else {
                     LazyVStack(spacing: 0) {
+                        PullToRefreshHeader(
+                            progress: model.pullToRefreshProgress,
+                            isReady: model.isPullToRefreshReady,
+                            isRefreshing: model.isPullRefreshing
+                        )
+
                         if !visibleAccounts.isEmpty {
                             SectionHeading(title: "People")
                             ForEach(visibleAccounts) { account in
@@ -388,6 +394,12 @@ struct ExploreView: View {
 
     private var hint: some View {
         VStack(alignment: .leading, spacing: 0) {
+            PullToRefreshHeader(
+                progress: model.pullToRefreshProgress,
+                isReady: model.isPullToRefreshReady,
+                isRefreshing: model.isPullRefreshing
+            )
+
             if hasTrendContent {
                 trendingSection
             }

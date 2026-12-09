@@ -281,7 +281,10 @@ final class AppModel: ObservableObject {
     }
 
     @Published var toast: Toast?
+    @Published private(set) var pullToRefreshProgress: CGFloat = 0
     @Published private(set) var isPullRefreshing = false
+    @Published private(set) var isPullToRefreshReady = false
+    @Published private(set) var showNewSkeetsRequestID: UUID?
     @Published private(set) var canGoForward = false
     private var forwardNavigation: [NavigationSnapshot] = []
 
@@ -390,14 +393,43 @@ final class AppModel: ObservableObject {
         updateWindowTitle()
     }
 
+    func updatePullToRefresh(progress: CGFloat, ready: Bool) {
+        let clamped = min(max(progress, 0), 92)
+        if abs(pullToRefreshProgress - clamped) >= 0.5 {
+            pullToRefreshProgress = clamped
+        }
+        guard isPullToRefreshReady != ready else { return }
+        isPullToRefreshReady = ready
+    }
+
+    func cancelPullToRefresh() {
+        guard pullToRefreshProgress != 0 || isPullToRefreshReady else { return }
+        isPullToRefreshReady = false
+        withAnimation(.easeOut(duration: 0.18)) {
+            pullToRefreshProgress = 0
+        }
+    }
+
     func beginPullToRefresh() -> Bool {
         guard !isPullRefreshing else { return false }
         isPullRefreshing = true
+        isPullToRefreshReady = false
+        withAnimation(.easeOut(duration: 0.18)) {
+            pullToRefreshProgress = 56
+        }
         return true
     }
 
     func endPullToRefresh() {
         isPullRefreshing = false
+        isPullToRefreshReady = false
+        withAnimation(.easeOut(duration: 0.18)) {
+            pullToRefreshProgress = 0
+        }
+    }
+
+    func requestShowNewSkeets() {
+        showNewSkeetsRequestID = UUID()
     }
 
     /// Settings like the copied-link domain are app-wide. Windows read the

@@ -189,13 +189,16 @@ struct TimelineView: View {
         readMarkerRestoreTask?.cancel()
         didRestoreScrollPosition = true
         didRestoreReadMarker = true
-        guard let firstID = live.applyPendingHomeSkeets(
+
+        let appliedFirstID = live.applyPendingHomeSkeets(
             following: feed == .following
-        ) else {
-            return
+        )
+        let firstID = appliedFirstID ?? skeets.first?.id
+        if let firstID {
+            visibleSkeetID = firstID
+            saveReadMarker(firstID)
         }
-        visibleSkeetID = firstID
-        saveReadMarker(firstID)
+
         let topID = "timeline-top-\(feedKey ?? "none")"
         Task { @MainActor in
             do {
@@ -209,7 +212,7 @@ struct TimelineView: View {
             }
             // Fallback when the top sentinel scroll is ignored.
             try? await Task.sleep(nanoseconds: 120_000_000)
-            guard model.homeTimelineTab == tab, visibleSkeetID == firstID else { return }
+            guard model.homeTimelineTab == tab, let firstID else { return }
             withAnimation(.easeOut(duration: 0.2)) {
                 proxy.scrollTo(scrollAnchorID(for: firstID), anchor: .top)
             }
@@ -227,6 +230,13 @@ struct TimelineView: View {
             ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(spacing: 0) {
+                        PullToRefreshHeader(
+                            progress: model.pullToRefreshProgress,
+                            isReady: model.isPullToRefreshReady,
+                            isRefreshing: model.isPullRefreshing
+                        )
+                        .id("timeline-top-\(feedKey ?? "none")")
+
                         if skeets.isEmpty {
                             if isLoadingContent {
                                 loadingState
@@ -234,10 +244,6 @@ struct TimelineView: View {
                                 emptyState
                             }
                         } else {
-                            Color.clear
-                                .frame(height: 0)
-                                .id("timeline-top-\(feedKey ?? "none")")
-
                             ForEach(skeets) { skeet in
                                 VStack(spacing: 0) {
                                     if didRestoreReadMarker,
@@ -294,7 +300,8 @@ struct TimelineView: View {
                 }
                 .background(Theme.contentBackground)
                 .overlay(alignment: .top) {
-                    if pendingHomeCount > 0 {
+                    if pendingHomeCount > 0,
+                       model.pullToRefreshProgress == 0 {
                         showNewSkeetsButton(using: proxy)
                     }
                 }
@@ -315,6 +322,10 @@ struct TimelineView: View {
                 }
                 .onChange(of: visibleSkeetID) { _, newValue in
                     scheduleReadMarkerSave(newValue)
+                }
+                .onChange(of: model.showNewSkeetsRequestID) { _, _ in
+                    guard case .home = source, isActiveDestination else { return }
+                    showPendingSkeets(using: proxy)
                 }
                 .onDisappear {
                     readMarkerSaveTask?.cancel()
