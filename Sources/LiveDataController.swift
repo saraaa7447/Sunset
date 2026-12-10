@@ -38,7 +38,7 @@ struct FeedPagination: Equatable {
 /// the next batch on demand.
 private let detailReplyBatchSize = 10
 
-/// Matches DETAIL_ANCESTOR_LIMIT in bridge.py. The thread view walks the
+/// Matches ATProtoConstants.detailAncestorLimit. The thread view walks the
 /// same maximum number of parent links.
 let detailAncestorLimit = 1000
 
@@ -109,7 +109,7 @@ final class LiveDataController: ObservableObject {
     @Published private(set) var pendingHomeCount = 0
     @Published private(set) var pendingFollowingCount = 0
 
-    private let bridge = PythonBridge()
+    private let bridge = ATProtoBridge()
     private let store: AppStore
     private let systemNotifications: SystemNotificationController?
     private weak var model: AppModel?
@@ -965,17 +965,7 @@ final class LiveDataController: ObservableObject {
     }
 
     private func startBridge() async throws {
-        guard let pythonPath = Self.pythonPath() else {
-            throw BridgeError.missingPython
-        }
-        guard let scriptPath = Self.bridgeScriptPath() else {
-            throw BridgeError.missingScript
-        }
-
-        let bridge = self.bridge
-        try await Task.detached(priority: .userInitiated) {
-            try bridge.start(pythonPath: pythonPath, scriptPath: scriptPath)
-        }.value
+        bridge.start()
         _ = try await bridge.request(method: "ping")
     }
 
@@ -3894,52 +3884,6 @@ final class LiveDataController: ObservableObject {
                 bookmarked ? "Error bookmarking Skeet" : "Error removing bookmark"
             )
         }
-    }
-
-    nonisolated static func pythonPath() -> String? {
-        let fileManager = FileManager.default
-
-        if let override = ProcessInfo.processInfo.environment["SUNSET_PYTHON"],
-           !override.isEmpty,
-           fileManager.isExecutableFile(atPath: override) {
-            return override
-        }
-
-        if let resourceURL = Bundle.main.resourceURL {
-            let bundled = resourceURL.appendingPathComponent("python/bin/python3").path
-            if fileManager.isExecutableFile(atPath: bundled) {
-                return bundled
-            }
-        }
-
-        // Development fallback: Sunset/python/venv next to the build folder.
-        let repoRoot = Bundle.main.bundleURL
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-        let venv = repoRoot.appendingPathComponent("python/venv/bin/python3").path
-        if fileManager.isExecutableFile(atPath: venv) {
-            return venv
-        }
-
-        if fileManager.isExecutableFile(atPath: "/usr/bin/python3") {
-            return "/usr/bin/python3"
-        }
-
-        return nil
-    }
-
-    nonisolated static func bridgeScriptPath() -> String? {
-        if let url = Bundle.main.url(forResource: "bridge", withExtension: "py") {
-            return url.path
-        }
-        let repoRoot = Bundle.main.bundleURL
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-        let fallback = repoRoot.appendingPathComponent("Resources/bridge.py").path
-        if FileManager.default.fileExists(atPath: fallback) {
-            return fallback
-        }
-        return nil
     }
 
     nonisolated static var cookiesURL: URL {

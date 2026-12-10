@@ -26,67 +26,39 @@ jobs:
 
       - name: Validate shell scripts
         run: |
-          bash -n build.sh bundle-python.sh setup-python.sh make-icon.sh
+          bash -n build.sh make-icon.sh
           if command -v shellcheck >/dev/null 2>&1; then
-            shellcheck -S warning build.sh bundle-python.sh setup-python.sh make-icon.sh
+            shellcheck -S warning build.sh make-icon.sh
           fi
 
       - name: Validate Info.plist
         run: plutil -lint Resources/Info.plist
 
-      - name: Validate Python bridge syntax
-        run: python3 -m py_compile Resources/bridge.py
-
   build:
-    name: Build (${{ matrix.arch }})
+    name: Build Universal macOS App
     needs: lint
     runs-on: macos-15
-    strategy:
-      fail-fast: false
-      matrix:
-        arch:
-          - arm64
-          - x86_64
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Cache Python standalone archive
-        uses: actions/cache@v4
-        with:
-          path: python/.bundle-cache
-          key: pbs-${{ runner.os }}-${{ matrix.arch }}-${{ hashFiles('bundle-python.sh') }}
-          restore-keys: |
-            pbs-${{ runner.os }}-${{ matrix.arch }}-
-
-      - name: Bundle Python runtime
-        run: ./bundle-python.sh --arch "${{ matrix.arch }}"
-
-      - name: Build Sunset.app
-        run: ./build.sh --arch "${{ matrix.arch }}" --release --zip
+      - name: Build universal Sunset.app
+        run: ./build.sh --arch universal --release --zip
 
       - name: Verify app bundle
         run: |
           set -euo pipefail
-          APP="build/Sunset-${{ matrix.arch }}.app"
+          APP="build/Sunset.app"
           codesign --verify --deep --strict --verbose=2 "$APP"
 
-          BIN_ARCH="$(lipo -archs "$APP/Contents/MacOS/Sunset")"
-          echo "Binary architecture: $BIN_ARCH"
-          test "$BIN_ARCH" = "${{ matrix.arch }}"
-
-          PY_BIN="$APP/Contents/Resources/python/bin/python3"
-          test -x "$PY_BIN"
-          file -bL "$PY_BIN" | grep -q "${{ matrix.arch }}"
-
-          if [ "${{ matrix.arch }}" = "$(uname -m)" ]; then
-            PYTHONDONTWRITEBYTECODE=1 "$PY_BIN" -c "import atproto; print('atproto OK')"
-            PYTHONDONTWRITEBYTECODE=1 "$PY_BIN" -m py_compile "$APP/Contents/Resources/bridge.py"
-          fi
+          ARCHS="$(lipo -archs "$APP/Contents/MacOS/Sunset")"
+          echo "Binary architectures: $ARCHS"
+          echo "$ARCHS" | grep -q "arm64"
+          echo "$ARCHS" | grep -q "x86_64"
 
       - name: Upload build artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Sunset-macos-${{ matrix.arch }}
-          path: build/Sunset-${{ matrix.arch }}.zip
+          name: Sunset-macos-universal
+          path: build/Sunset.zip
           retention-days: 14
