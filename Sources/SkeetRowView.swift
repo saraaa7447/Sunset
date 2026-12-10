@@ -99,25 +99,25 @@ struct SkeetRowView: View {
     private var header: some View {
         HStack(spacing: 4) {
             Text(skeet.author.name)
-                .font(Theme.inter(15, weight: .bold))
+                .font(Theme.inter(13.5, weight: .semibold))
                 .shinigamiEyesNameColor(for: skeet.author.handle)
                 .shinigamiEyesMarkContextMenu(for: skeet.author)
                 .lineLimit(1)
 
             if skeet.author.isVerified {
                 Image(systemName: "checkmark.seal.fill")
-                    .font(.system(size: 13))
+                    .font(.system(size: 12))
                     .foregroundColor(Theme.accent)
             }
 
             Text("@\(skeet.author.handle)")
-                .font(Theme.inter(14))
+                .font(Theme.inter(13))
                 .foregroundColor(Theme.textSecondary)
                 .lineLimit(1)
 
             if skeet.author.handle != "blocked" {
                 Text("· \(shortRelativeTime(from: skeet.date))")
-                    .font(Theme.inter(14))
+                    .font(Theme.inter(13))
                     .foregroundColor(Theme.textSecondary)
                     .fixedSize()
             }
@@ -154,24 +154,24 @@ struct SkeetRowView: View {
     }
 
     private var normalRow: some View {
-        HStack(alignment: .top, spacing: 10) {
+        HStack(alignment: .top, spacing: 12) {
             Button {
                 model.openProfile(skeet.author)
             } label: {
-                AvatarView(account: skeet.author, size: 46)
+                AvatarView(account: skeet.author, size: 40)
             }
             .buttonStyle(.plain)
             .help("View @\(skeet.author.handle)")
 
-            VStack(alignment: .leading, spacing: 6) {
-                VStack(alignment: .leading, spacing: 6) {
+            VStack(alignment: .leading, spacing: 0) {
+                VStack(alignment: .leading, spacing: 5) {
                     header
 
                     SkeetBodyText(
                         text: skeet.displayText,
-                        font: Theme.inter(15),
+                        font: Theme.inter(13.5),
                         color: Theme.textPrimary,
-                        lineSpacing: 2,
+                        lineSpacing: 2.5,
                         linkFacets: skeet.linkFacets
                     )
 
@@ -180,8 +180,8 @@ struct SkeetRowView: View {
                             skeetID: skeet.statusID,
                             text: skeet.displayText,
                             sourceLanguageCode: skeet.languageCode,
-                            fontSize: 15,
-                            lineSpacing: 2,
+                            fontSize: 13.5,
+                            lineSpacing: 2.5,
                             onHide: { showTranslation = false }
                         )
                     }
@@ -306,15 +306,16 @@ struct SkeetRowView: View {
 
             if showsActions, skeet.author.handle != "blocked" {
                 SkeetActionRow(skeet: skeet)
-                    .padding(.top, 2)
+                    .padding(.top, 7)
                     .contentShape(Rectangle())
                     .onTapGesture { }
             }
             }
 
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 12)
+        .padding(.horizontal, 20)
+        .padding(.top, 10)
+        .padding(.bottom, 5)
         .rowHoverBackground(isHovered)
         .contentShape(Rectangle())
         .onTapGesture {
@@ -382,13 +383,14 @@ private struct ReplyThreadRow: View {
                 )
             }
 
-            // Rows pad by 16 and use a 46pt avatar, so this sits in the avatar
-            // gutter from the parent's avatar bottom to the reply avatar top.
+            // Rows pad by 20 horizontally, 10 top, and use a 40pt avatar,
+            // so x = 20 + 20 - 1 = 39 centers a 2pt rounded connector cleanly
+            // between the parent avatar bottom and reply avatar top.
             if parentHeight > 46 {
-                Rectangle()
+                Capsule()
                     .fill(Theme.chromeSeparator)
-                    .frame(width: 2, height: parentHeight - 46)
-                    .offset(x: 38, y: 58)
+                    .frame(width: 2, height: max(0, parentHeight - 46))
+                    .offset(x: 39, y: 54)
                     .allowsHitTesting(false)
             }
         }
@@ -415,7 +417,7 @@ struct SkeetActionRow: View {
             ) {
                 windows.openCompose(replyTo: skeet)
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .frame(width: 68, alignment: .leading)
 
             SkeetActionButton(
                 symbol: "arrow.2.squarepath",
@@ -441,7 +443,7 @@ struct SkeetActionRow: View {
                     Task { await live.showSkeetUsers(skeet, kind: .quotes) }
                 }
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .frame(width: 68, alignment: .leading)
 
             SkeetActionButton(
                 symbol: skeet.isLiked ? "heart.fill" : "heart",
@@ -463,7 +465,7 @@ struct SkeetActionRow: View {
                     }
                 }
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .frame(width: 68, alignment: .leading)
 
             SkeetActionButton(
                 symbol: skeet.isBookmarked ? "bookmark.fill" : "bookmark",
@@ -475,10 +477,11 @@ struct SkeetActionRow: View {
                     Task { await live.toggleBookmark(skeet, model: model) }
                 }
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .frame(width: 68, alignment: .leading)
+
+            Spacer(minLength: 0)
 
             SkeetShareMenu(skeet: skeet)
-                .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 }
@@ -555,16 +558,18 @@ private struct SkeetShareMenu: View {
             }
         } label: {
             Image(systemName: "square.and.arrow.up")
-                .font(.system(size: 17, weight: .regular))
-                .foregroundColor(Theme.textSecondary)
-                .padding(.vertical, 4)
-                .padding(.horizontal, 2)
-                .contentShape(Rectangle())
+                .font(.system(size: 14, weight: .medium))
+                .foregroundColor(isHovered ? Theme.textPrimary : Theme.textSecondary)
+                .frame(width: 24, height: 24)
+                .background(
+                    Circle()
+                        .fill(isHovered ? Theme.textPrimary.opacity(0.08) : .clear)
+                )
+                .contentShape(Circle())
         }
         .menuStyle(.borderlessButton)
         .menuIndicator(.hidden)
         .fixedSize()
-        .opacity(isHovered ? 0.72 : 1)
         .onHover { isHovered = $0 }
         .help("Share")
         .accessibilityLabel("Share")
@@ -809,31 +814,27 @@ struct SkeetActionButton: View {
 
     var body: some View {
         Button(action: action) {
-            HStack(spacing: 4) {
+            HStack(spacing: 3) {
                 Image(systemName: symbol)
-                    .font(.system(size: 17, weight: .regular))
-                    .frame(width: 18, height: 18)
-                if count != nil {
-                    ZStack(alignment: .leading) {
-                        Text("000")
-                            .font(Theme.inter(12, weight: .medium))
-                            .opacity(0)
-                        if let count, count > 0 {
-                            Text(formatCount(count))
-                                .font(Theme.inter(12, weight: .medium))
-                        }
-                    }
-                    .frame(minWidth: 18, alignment: .leading)
+                    .font(.system(size: 14, weight: .medium))
+                    .frame(width: 24, height: 24)
+                    .background(
+                        Circle()
+                            .fill(isHovered ? Theme.textPrimary.opacity(0.08) : .clear)
+                    )
+
+                if let count, count > 0 {
+                    Text(formatCount(count))
+                        .font(Theme.inter(12, weight: .medium).monospacedDigit())
+                        .lineLimit(1)
                 }
             }
-            .foregroundColor(color)
-            .padding(.vertical, 4)
-            .padding(.horizontal, 2)
+            .foregroundColor(isHovered ? Theme.textPrimary : color)
+            .offset(x: -4)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityLabel(accessibilityLabel)
-        .opacity(isHovered ? 0.72 : 1)
         .onHover { isHovered = $0 }
     }
 }

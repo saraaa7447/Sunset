@@ -739,7 +739,7 @@ final class WindowCoordinator: NSObject, ObservableObject, NSWindowDelegate {
             defer: false
         )
         window.title = initialPane.title
-        window.titleVisibility = .hidden
+        window.titleVisibility = .visible
         window.backgroundColor = .windowBackgroundColor
         window.isReleasedWhenClosed = false
         window.isRestorable = false

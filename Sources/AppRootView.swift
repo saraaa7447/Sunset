@@ -10,8 +10,10 @@ struct AppRootView: View {
 
     var body: some View {
         ZStack {
-            Theme.contentBackground
-                .ignoresSafeArea()
+            if !live.isAuthenticated {
+                Theme.contentBackground
+                    .ignoresSafeArea()
+            }
 
             if live.isBootstrapping {
                 StartupView()
