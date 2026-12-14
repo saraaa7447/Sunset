@@ -47,6 +47,7 @@ struct ImageViewerView: View {
     let skeet: Skeet
     @ObservedObject var model: ImageViewerModel
     private let onSelect: ((Int) -> Void)?
+    private let showsPostActions: Bool
 
     @EnvironmentObject private var store: AppStore
     @EnvironmentObject private var windows: WindowCoordinator
@@ -59,10 +60,12 @@ struct ImageViewerView: View {
     init(
         skeet: Skeet,
         model: ImageViewerModel,
+        showsPostActions: Bool = true,
         onSelect: ((Int) -> Void)? = nil
     ) {
         self.skeet = skeet
         self.model = model
+        self.showsPostActions = showsPostActions
         self.onSelect = onSelect
     }
 
@@ -127,6 +130,7 @@ struct ImageViewerView: View {
                     selectedIndex: model.selectedIndex,
                     canZoom: canZoomImage,
                     isZoomed: isZoomed,
+                    showsPostActions: showsPostActions,
                     onZoomIn: { zoomCommand = ZoomCommand(.zoomIn) },
                     onZoomOut: { zoomCommand = ZoomCommand(.zoomOut) },
                     onResetZoom: { zoomCommand = ZoomCommand(.reset) },
@@ -341,6 +345,7 @@ private struct ViewerHoverControls: View {
     let selectedIndex: Int
     let canZoom: Bool
     let isZoomed: Bool
+    let showsPostActions: Bool
     let onZoomIn: () -> Void
     let onZoomOut: () -> Void
     let onResetZoom: () -> Void
@@ -507,8 +512,10 @@ private struct ViewerHoverControls: View {
                 }
             }
 
-            SkeetActionRow(skeet: skeet)
-                .frame(maxWidth: .infinity)
+            if showsPostActions {
+                SkeetActionRow(skeet: skeet)
+                    .frame(maxWidth: .infinity)
+            }
         }
         .padding(.horizontal, 18)
         .padding(.top, 12)

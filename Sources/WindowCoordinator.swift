@@ -1148,10 +1148,21 @@ final class WindowCoordinator: NSObject, ObservableObject, NSWindowDelegate {
             date: Date(),
             media: [media]
         )
-        presentImageViewer(skeet: skeet, mediaIndex: 0, frame: nil)
+        presentImageViewer(
+            skeet: skeet,
+            mediaIndex: 0,
+            frame: nil,
+            showsPostActions: false
+        )
     }
 
-    private func presentImageViewer(skeet: Skeet, mediaIndex: Int, frame: CGRect?) {
+    private func presentImageViewer(
+        skeet: Skeet,
+        mediaIndex: Int,
+        frame: CGRect?,
+        showsPostActions: Bool? = nil
+    ) {
+        let showsActions = showsPostActions ?? !skeet.id.hasPrefix("profile-image-")
         InlinePlaybackCoordinator.shared.pauseAll()
 
         let viewerModel = ImageViewerModel(
@@ -1170,6 +1181,7 @@ final class WindowCoordinator: NSObject, ObservableObject, NSWindowDelegate {
             ImageViewerView(
                 skeet: skeet,
                 model: viewerModel,
+                showsPostActions: showsActions,
                 onSelect: { [weak self] index in
                     self?.imageViewerSessions[windowID]?.mediaIndex = index
                 }
