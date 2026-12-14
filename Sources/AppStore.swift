@@ -239,11 +239,13 @@ final class AppStore: ObservableObject {
         )
         if let cached = timelineCache[key] { return cached }
 
-        let result = filteredVisibleTimeline(
-            build(),
-            activeMuteFilters: activeMuteFilters,
-            applyReplyFilter: applyReplyFilter,
-            applyMediaFilter: applyMediaFilter
+        let result = collapsedReplyContexts(
+            filteredVisibleTimeline(
+                build(),
+                activeMuteFilters: activeMuteFilters,
+                applyReplyFilter: applyReplyFilter,
+                applyMediaFilter: applyMediaFilter
+            )
         )
         if timelineCache.count >= maximumTimelineCacheEntries {
             timelineCache.removeAll(keepingCapacity: true)
@@ -271,6 +273,39 @@ final class AppStore: ObservableObject {
                 applyMediaFilter: applyMediaFilter
             )
         }
+    }
+
+    /// Applies the current timeline filters and reply-context collapsing to a
+    /// candidate feed, without storing it. Used by staged new-skeet counts.
+    func visibleSkeets(_ skeets: [Skeet]) -> [Skeet] {
+        collapsedReplyContexts(
+            filteredVisibleTimeline(
+                skeets,
+                activeMuteFilters: MuteFilterStore.shared.activeFilters
+            )
+        )
+    }
+
+    /// A reply already renders its parent inline. Hide the standalone parent
+    /// row so the pair counts as one visible post. Replies win over their
+    /// parent regardless of feed order, and a hidden reply does not hide its
+    /// own parent.
+    func collapsedReplyContexts(_ skeets: [Skeet]) -> [Skeet] {
+        var hidden = Set<String>()
+        let candidates = skeets.sorted { lhs, rhs in
+            let lhsIsReply = lhs.replyContext != nil
+            let rhsIsReply = rhs.replyContext != nil
+            if lhsIsReply != rhsIsReply { return lhsIsReply }
+            return lhs.date > rhs.date
+        }
+        for skeet in candidates
+            where !hidden.contains(Self.canonicalSkeetID(skeet.id)) {
+            if let contextID = skeet.replyContext?.statusID {
+                hidden.insert(Self.canonicalSkeetID(contextID))
+            }
+        }
+        guard !hidden.isEmpty else { return skeets }
+        return skeets.filter { !hidden.contains(Self.canonicalSkeetID($0.id)) }
     }
 
     private func profileCacheKey(handle: String, tab: ProfileTab) -> String {
@@ -310,7 +345,7 @@ final class AppStore: ObservableObject {
         return keys
     }
 
-    private static func canonicalSkeetID(_ value: String) -> String {
+    static func canonicalSkeetID(_ value: String) -> String {
         value.split(separator: "|", maxSplits: 1).first.map(String.init) ?? value
     }
 

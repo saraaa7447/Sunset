@@ -756,7 +756,8 @@ final class LiveDataController: ObservableObject {
             store.mergeHomeSkeets(skeets)
         }
         markRefreshed(following ? "following" : "home")
-        return (following ? store.followingSkeets : store.homeSkeets).first?.id
+        let visible = following ? store.followingTimeline() : store.homeTimeline()
+        return visible.first?.id
     }
 
     private func stageHomeSkeets(_ skeets: [Skeet], following: Bool) {
@@ -787,12 +788,23 @@ final class LiveDataController: ObservableObject {
         if pending.count > 200 {
             pending = Array(pending.prefix(200))
         }
+        // A staged reply makes its parent visible inline, so the pair should
+        // count as one pending post.
+        let currentVisible = following
+            ? store.followingTimeline()
+            : store.homeTimeline()
+        let currentIDs = Set(currentVisible.map { AppStore.canonicalSkeetID($0.id) })
+        let raw = following ? store.followingSkeets : store.homeSkeets
+        let prospective = store.visibleSkeets(pending + raw)
+        let count = prospective.filter {
+            !currentIDs.contains(AppStore.canonicalSkeetID($0.id))
+        }.count
         if following {
             pendingFollowingSkeets = pending
-            pendingFollowingCount = pending.count
+            pendingFollowingCount = count
         } else {
             pendingHomeSkeets = pending
-            pendingHomeCount = pending.count
+            pendingHomeCount = count
         }
     }
 
