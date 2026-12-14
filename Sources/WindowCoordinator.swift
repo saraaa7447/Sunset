@@ -35,7 +35,6 @@ final class WindowCoordinator: NSObject, ObservableObject, NSWindowDelegate {
         let model: AppModel
         var isForceClosing = false
         var isConfirmingClose = false
-        var altTextEditorWindow: NSWindow?
 
         init(
             id: UUID,
@@ -82,8 +81,6 @@ final class WindowCoordinator: NSObject, ObservableObject, NSWindowDelegate {
     }
 
     private var listManagementWindows: [ListManagementWindow: NSWindow] = [:]
-    private var altTextViewerWindow: NSWindow?
-
     init(
         store: AppStore,
         model: AppModel,
@@ -479,14 +476,6 @@ final class WindowCoordinator: NSObject, ObservableObject, NSWindowDelegate {
         NSApp.activate(ignoringOtherApps: true)
     }
 
-    private func closeComposeChildWindows(for session: ComposeSession) {
-        if let window = session.altTextEditorWindow {
-            session.altTextEditorWindow = nil
-            window.delegate = nil
-            window.close()
-        }
-    }
-
     private func sendComposeAway(sessionID: UUID) {
         guard let session = composeSessions[sessionID] else { return }
         ComposeSwoosh.animateAndClose(window: session.window) { [weak self] in
@@ -496,7 +485,6 @@ final class WindowCoordinator: NSObject, ObservableObject, NSWindowDelegate {
 
     private func forceCloseCompose(sessionID: UUID) {
         guard let session = composeSessions[sessionID] else { return }
-        closeComposeChildWindows(for: session)
         session.isForceClosing = true
         composeSessions.removeValue(forKey: sessionID)
         if composeSessions.isEmpty {
@@ -1116,69 +1104,6 @@ final class WindowCoordinator: NSObject, ObservableObject, NSWindowDelegate {
         listManagementWindows.removeAll()
     }
 
-    func openAltTextEditor(controller: ComposeController, attachmentID: UUID) {
-        guard let session = composeSession(for: controller) else { return }
-        closeAltTextEditor(for: session.id)
-
-        let view = ThemeRefresh {
-            AttachmentDetailsEditor(
-                controller: controller,
-                attachmentID: attachmentID
-            )
-        }
-
-        let window = makeAuxiliaryWindow(
-            title: "Media Description",
-            size: NSSize(width: 390, height: 390),
-            minSize: NSSize(width: 350, height: 350),
-            showsTitleInTitlebar: true
-        )
-        window.contentView = NSHostingView(rootView: view)
-        session.altTextEditorWindow = window
-        window.makeKeyAndOrderFront(nil)
-        NSApp.activate(ignoringOtherApps: true)
-    }
-
-    func closeAltTextEditor(for sessionID: UUID) {
-        guard let session = composeSessions[sessionID],
-              let window = session.altTextEditorWindow else { return }
-        session.altTextEditorWindow = nil
-        window.delegate = nil
-        window.close()
-    }
-
-    private func closeAltTextEditor(forChild window: NSWindow) {
-        guard let session = composeSessions.values.first(where: {
-            $0.altTextEditorWindow === window
-        }) else { return }
-        closeAltTextEditor(for: session.id)
-    }
-
-    func openAltTextViewer(_ altText: String) {
-        closeAltTextViewer()
-
-        let view = ThemeRefresh {
-            AltTextView(altText: altText)
-        }
-
-        let window = makeAuxiliaryWindow(
-            title: "Alt Text",
-            size: NSSize(width: 360, height: 240),
-            minSize: NSSize(width: 300, height: 160)
-        )
-        window.contentView = NSHostingView(rootView: view)
-        altTextViewerWindow = window
-        window.makeKeyAndOrderFront(nil)
-        NSApp.activate(ignoringOtherApps: true)
-    }
-
-    func closeAltTextViewer() {
-        guard let window = altTextViewerWindow else { return }
-        altTextViewerWindow = nil
-        window.delegate = nil
-        window.close()
-    }
-
     private func makeAuxiliaryWindow(
         title: String,
         size: NSSize,
@@ -1396,7 +1321,6 @@ final class WindowCoordinator: NSObject, ObservableObject, NSWindowDelegate {
         for conversationID in Array(conversationWindows.keys) {
             closeConversation(conversationID: conversationID)
         }
-        closeAltTextViewer()
     }
 
     nonisolated func windowShouldClose(_ sender: NSWindow) -> Bool {
@@ -1420,21 +1344,9 @@ final class WindowCoordinator: NSObject, ObservableObject, NSWindowDelegate {
             guard let self else { return }
 
             if let session = self.composeSession(for: window) {
-                self.closeComposeChildWindows(for: session)
                 self.composeSessions.removeValue(forKey: session.id)
                 if self.composeSessions.isEmpty {
                     self.composeCascadePoint = nil
-                }
-                return
-            }
-
-            if self.composeSessions.values.contains(where: {
-                $0.altTextEditorWindow === window
-            }) {
-                if let session = self.composeSessions.values.first(where: {
-                    $0.altTextEditorWindow === window
-                }) {
-                    session.altTextEditorWindow = nil
                 }
                 return
             }
@@ -1485,9 +1397,6 @@ final class WindowCoordinator: NSObject, ObservableObject, NSWindowDelegate {
             }
             if self.loginWindow === window {
                 self.loginWindow = nil
-            }
-            if self.altTextViewerWindow === window {
-                self.altTextViewerWindow = nil
             }
         }
     }

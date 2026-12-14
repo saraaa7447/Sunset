@@ -352,9 +352,9 @@ struct MediaCardView: View {
     var onOpen: (() -> Void)? = nil
     var indexLabel: String? = nil
 
-    @EnvironmentObject private var windows: WindowCoordinator
     @EnvironmentObject private var model: AppModel
     @State private var isHovered = false
+    @State private var showingAltText = false
 
     var body: some View {
         Group {
@@ -417,7 +417,7 @@ struct MediaCardView: View {
         .overlay(alignment: .bottomTrailing) {
             if let altText = media.altText, !altText.isEmpty {
                 Button {
-                    windows.openAltTextViewer(altText)
+                    showingAltText = true
                 } label: {
                     Text("ALT")
                         .font(Theme.inter(9, weight: .bold))
@@ -427,6 +427,11 @@ struct MediaCardView: View {
                         .background(Capsule().fill(.black.opacity(0.62)))
                 }
                 .buttonStyle(.plain)
+                .popover(isPresented: $showingAltText, arrowEdge: .bottom) {
+                    AltTextView(altText: altText)
+                        .frame(width: 280)
+                        .frame(maxHeight: 320)
+                }
                 .padding(8)
                 .help("View alt text")
             }
