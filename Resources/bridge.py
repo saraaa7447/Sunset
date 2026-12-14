@@ -3120,24 +3120,54 @@ class Bridge:
             ancestor_node = to_dict(parent_node)
         ancestors_serialized.reverse()
 
-        replies: list[dict[str, Any]] = []
+        reply_posts: list[dict[str, Any]] = []
 
         def collect_replies(value: Any, depth: int = 0) -> None:
-            if depth > 4 or len(replies) >= 200:
+            if depth > 4 or len(reply_posts) >= 200:
                 return
             node = to_dict(value)
             for reply_node in node.get("replies") or []:
                 reply_post = thread_view_post(reply_node)
-                if reply_post is not None:
-                    replies.append(serialize_skeet(reply_post, viewer, bookmarks))
+                if reply_post is not None and len(reply_posts) < 200:
+                    reply_posts.append(reply_post)
                 collect_replies(reply_node, depth + 1)
 
         collect_replies(thread)
         offset = as_int(params.get("cursor"), 0)
         offset = max(0, offset)
-        page = replies[offset : offset + REPLY_PAGE_SIZE]
+        page_posts = reply_posts[offset : offset + REPLY_PAGE_SIZE]
+        page = [
+            serialize_skeet(reply_post, viewer, bookmarks)
+            for reply_post in page_posts
+        ]
         await self.attach_reply_contexts(page, viewer)
         next_offset = offset + REPLY_PAGE_SIZE
+
+        # Action state for every reply in the thread, not just the current
+        # page. Swift uses this to refresh likes, reskeets and reply counts on
+        # replies that are already cached locally.
+        def reply_action_state(reply_post: dict[str, Any]) -> dict[str, Any]:
+            reply_viewer = to_dict(reply_post.get("viewer"))
+            return {
+                "id": str(reply_post.get("uri") or ""),
+                "reply_count": as_int(reply_post.get("reply_count")),
+                "reskeet_count": as_int(reply_post.get("repost_count")),
+                "like_count": as_int(reply_post.get("like_count")),
+                "bookmark_count": as_int(reply_post.get("bookmark_count")),
+                "is_liked": bool(reply_viewer.get("like")),
+                "is_reskeeted": bool(reply_viewer.get("repost")),
+                "is_bookmarked": bool(reply_viewer.get("bookmarked"))
+                or str(reply_post.get("uri") or "") in bookmarks,
+            }
+
+        reply_ids = [
+            str(reply_post.get("uri") or "")
+            for reply_post in reply_posts
+            if reply_post.get("uri")
+        ]
+        reply_states = [
+            reply_action_state(reply_post) for reply_post in reply_posts
+        ]
 
         if not ancestors_serialized and main_serialized.get("reply_to_id"):
             parent_uri = str(main_serialized["reply_to_id"])
@@ -3151,7 +3181,12 @@ class Bridge:
             "skeet": main_serialized,
             "ancestors": ancestors_serialized,
             "replies": page,
-            "next_cursor": str(next_offset) if next_offset < len(replies) else None,
+            # A capped response cannot prove that cached replies disappeared,
+            # so Swift only marks deleted rows when the ID list is complete.
+            "replies_truncated": len(reply_posts) >= 200,
+            "reply_ids": reply_ids,
+            "reply_states": reply_states,
+            "next_cursor": str(next_offset) if next_offset < len(reply_posts) else None,
         }
 
     async def notifications(self, params: dict[str, Any]) -> dict[str, Any]:

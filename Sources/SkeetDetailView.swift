@@ -30,6 +30,15 @@ struct SkeetDetailView: View {
         "replies-\(current.id)"
     }
 
+    private func retryReplies() {
+        guard !isWaitingForReplies, !live.isLoadingSkeetDetail else { return }
+        isWaitingForReplies = true
+        Task {
+            await live.loadSkeetDetail(current)
+            isWaitingForReplies = false
+        }
+    }
+
     private var blockedSkeetIDs: Set<String> {
         live.blockedSkeetIDsByDetail[skeet.id] ?? []
     }
@@ -139,7 +148,11 @@ struct SkeetDetailView: View {
 
     var body: some View {
         let replyList = threadedReplies
-        let replyCount = replies.count
+        let loadedReplyCount = replies.count
+        // The action row gets its count from Bluesky. When a reply request is
+        // still running (or a cached thread was trimmed) showing the loaded
+        // list's zero makes a healthy thread look empty.
+        let replyCount = max(loadedReplyCount, current.replyCount)
 
         return VStack(spacing: 0) {
             BackButtonRow { model.goBack() }
@@ -206,7 +219,7 @@ struct SkeetDetailView: View {
                     .padding(.top, 14)
                     .padding(.bottom, 4)
 
-                    if replyCount == 0 {
+                    if replyList.isEmpty {
                         if live.isLoadingSkeetDetail || isWaitingForReplies {
                             HStack(spacing: 8) {
                                 ProgressView()
@@ -215,6 +228,20 @@ struct SkeetDetailView: View {
                                 Text("Loading replies…")
                                     .font(Theme.inter(13))
                                     .foregroundColor(Theme.textSecondary)
+                            }
+                            .padding(.horizontal, 20)
+                            .padding(.vertical, 16)
+                        } else if loadedReplyCount == 0, current.replyCount > 0 {
+                            HStack(spacing: 10) {
+                                Text("Replies couldn’t be loaded.")
+                                    .font(Theme.inter(13))
+                                    .foregroundColor(Theme.textSecondary)
+                                Button("Try Again") {
+                                    retryReplies()
+                                }
+                                .buttonStyle(.plain)
+                                .font(Theme.inter(13, weight: .semibold))
+                                .foregroundColor(Theme.accent)
                             }
                             .padding(.horizontal, 20)
                             .padding(.vertical, 16)
@@ -263,17 +290,18 @@ struct SkeetDetailView: View {
         .background(Theme.contentBackground)
         .environment(\.blockedSkeetIDs, blockedSkeetIDs)
         .task(id: skeet.id) {
-            guard live.needsSkeetDetail(skeet) else { return }
+            guard live.needsSkeetDetail(current) else { return }
             isWaitingForReplies = true
             defer { isWaitingForReplies = false }
             guard let token = await model.navigationGate.waitForSettled() else {
                 return
             }
+            let target = current
             guard model.navigationGate.isCurrent(token),
-                  live.needsSkeetDetail(skeet) else {
+                  live.needsSkeetDetail(target) else {
                 return
             }
-            await live.loadSkeetDetail(skeet)
+            await live.loadSkeetDetail(target)
         }
         .onChange(of: current.id) { _, _ in
             showTranslation = false
