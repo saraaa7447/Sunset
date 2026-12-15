@@ -411,7 +411,9 @@ struct SkeetActionRow: View {
             SkeetActionButton(
                 symbol: "bubble.left",
                 count: skeet.replyCount,
-                color: Theme.textSecondary
+                color: Theme.textSecondary,
+                isEnabled: !skeet.replyDisabled,
+                help: skeet.replyDisabled ? "You can’t reply to this skeet" : nil
             ) {
                 windows.openCompose(replyTo: skeet)
             }
@@ -781,9 +783,15 @@ struct SkeetActionButton: View {
     let symbol: String
     let count: Int?
     let color: Color
+    var isEnabled: Bool = true
+    var help: String? = nil
     let action: () -> Void
 
     @State private var isHovered = false
+
+    private var resolvedHelp: String {
+        help ?? accessibilityLabel
+    }
 
     private var accessibilityLabel: String {
         let name: String
@@ -801,10 +809,8 @@ struct SkeetActionButton: View {
         default:
             name = symbol
         }
-        if let count {
-            return "\(name), \(count)"
-        }
-        return name
+        let label = count.map { "\(name), \($0)" } ?? name
+        return isEnabled ? label : "\(label), unavailable"
     }
 
     var body: some View {
@@ -826,14 +832,16 @@ struct SkeetActionButton: View {
                     .frame(minWidth: 18, alignment: .leading)
                 }
             }
-            .foregroundColor(color)
+            .foregroundColor(isEnabled ? color : Theme.textSecondary.opacity(0.35))
             .padding(.vertical, 4)
             .padding(.horizontal, 2)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .disabled(!isEnabled)
+        .help(resolvedHelp)
         .accessibilityLabel(accessibilityLabel)
-        .opacity(isHovered ? 0.72 : 1)
+        .opacity(isEnabled && isHovered ? 0.72 : 1)
         .onHover { isHovered = $0 }
     }
 }

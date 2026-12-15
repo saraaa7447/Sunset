@@ -7,6 +7,7 @@ import SwiftUI
 /// still get fresh like, reskeet and reply counts.
 struct ReplyActionState: Sendable {
     let replyCount: Int
+    let replyDisabled: Bool
     let reskeetCount: Int
     let likeCount: Int
     let bookmarkCount: Int
@@ -714,6 +715,7 @@ final class AppStore: ObservableObject {
     private func mergingActionState(_ existing: Skeet, _ fresh: Skeet) -> Skeet {
         var merged = existing
         merged.replyCount = fresh.replyCount
+        merged.replyDisabled = fresh.replyDisabled
         merged.reskeetCount = fresh.reskeetCount
         merged.likeCount = fresh.likeCount
         merged.bookmarkCount = fresh.bookmarkCount
@@ -969,6 +971,7 @@ final class AppStore: ObservableObject {
                     continue
                 }
                 rows[index].replyCount = state.replyCount
+                rows[index].replyDisabled = state.replyDisabled
                 rows[index].reskeetCount = state.reskeetCount
                 rows[index].likeCount = state.likeCount
                 rows[index].bookmarkCount = state.bookmarkCount

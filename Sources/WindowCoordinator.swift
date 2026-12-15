@@ -350,6 +350,10 @@ final class WindowCoordinator: NSObject, ObservableObject, NSWindowDelegate {
         draft: SkeetDraft? = nil,
         editing: Skeet? = nil
     ) {
+        if let replyTo, replyTo.replyDisabled {
+            model.showToast("You can’t reply to this skeet.")
+            return
+        }
         presentCompose(
             replyTo: replyTo,
             quote: quote,

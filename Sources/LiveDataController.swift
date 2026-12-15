@@ -4152,6 +4152,7 @@ enum LiveMapper {
             guard let id = string(item["id"]) else { continue }
             states[canonicalReplyID(id)] = ReplyActionState(
                 replyCount: int(item["reply_count"]),
+                replyDisabled: bool(item["reply_disabled"]),
                 reskeetCount: int(item["reskeet_count"]),
                 likeCount: int(item["like_count"]),
                 bookmarkCount: int(item["bookmark_count"]),
@@ -4688,6 +4689,7 @@ enum LiveMapper {
             text: string(dictionary["text"]) ?? "",
             date: date(from: string(dictionary["created_at"])),
             replyCount: int(dictionary["reply_count"]),
+            replyDisabled: bool(dictionary["reply_disabled"]),
             reskeetCount: int(dictionary["reskeet_count"]),
             likeCount: int(dictionary["like_count"]),
             bookmarkCount: int(dictionary["bookmark_count"]),

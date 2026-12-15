@@ -1062,6 +1062,7 @@ def serialize_skeet(
         "created_at": iso_string(record.get("created_at") or data.get("indexed_at")),
         "author": author,
         "reply_count": as_int(data.get("reply_count")),
+        "reply_disabled": as_bool(viewer.get("reply_disabled")),
         "reskeet_count": as_int(data.get("repost_count")),
         "like_count": as_int(data.get("like_count")),
         "favorite_count": as_int(data.get("like_count")),
@@ -3151,6 +3152,7 @@ class Bridge:
             return {
                 "id": str(reply_post.get("uri") or ""),
                 "reply_count": as_int(reply_post.get("reply_count")),
+                "reply_disabled": as_bool(reply_viewer.get("reply_disabled")),
                 "reskeet_count": as_int(reply_post.get("repost_count")),
                 "like_count": as_int(reply_post.get("like_count")),
                 "bookmark_count": as_int(reply_post.get("bookmark_count")),
