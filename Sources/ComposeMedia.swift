@@ -61,7 +61,9 @@ enum ComposeMediaError: LocalizedError {
 }
 
 enum ComposeMedia {
-    static let maxImageBytes = 4_800_000
+    /// `app.bsky.embed.images` rejects blobs over 2,000,000 bytes when the
+    /// skeet is created, even though the PDS may accept larger uploads.
+    static let maxImageBytes = 1_950_000
     static let maxGIFBytes = 15_000_000
     static let maxVideoBytes = 100_000_000
     static let maxVideoDuration: TimeInterval = 140
@@ -177,7 +179,9 @@ enum ComposeMedia {
         let attempts: [(pixel: Int, quality: CGFloat)] = [
             (2048, 0.85),
             (1600, 0.75),
-            (1200, 0.65)
+            (1200, 0.65),
+            (1024, 0.55),
+            (800, 0.5)
         ]
         for attempt in attempts {
             if let jpeg = encode(
@@ -190,7 +194,7 @@ enum ComposeMedia {
             }
         }
 
-        if let jpeg = encode(imageSource, maxPixel: 1024, type: .jpeg, quality: 0.6) {
+        if let jpeg = encode(imageSource, maxPixel: 640, type: .jpeg, quality: 0.45) {
             return UploadSource(data: jpeg, mimeType: "image/jpeg")
         }
 

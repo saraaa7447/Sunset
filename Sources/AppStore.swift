@@ -1160,7 +1160,6 @@ final class AppStore: ObservableObject {
         if archive {
             archiveIngest(skeets: [skeet])
         }
-        objectWillChange.send()
         replace(&homeSkeets, oldID: oldID, with: skeet)
         replace(&followingSkeets, oldID: oldID, with: skeet)
         replace(&bookmarkedSkeets, oldID: oldID, with: skeet)
@@ -1210,6 +1209,7 @@ final class AppStore: ObservableObject {
             }
         }
         indexSkeet(skeet)
+        objectWillChange.send()
     }
 
     func removeSkeet(id: String) {

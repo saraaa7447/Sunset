@@ -955,6 +955,22 @@ private struct ZoomablePhotoView: View {
                     ? event.scrollingDeltaY
                     : event.scrollingDeltaY * 10
 
+                // Mouse wheel: zoom. Trackpad: pan when zoomed, vertical scroll
+                // zooms when not zoomed.
+                if !precise {
+                    guard abs(deltaY) > 0.01 else { return event }
+                    let factor = exp(deltaY * 0.012)
+                    let next = min(max(1, state.scale * factor), 8)
+                    if next <= 1.01 {
+                        state.reset(animated: false)
+                    } else {
+                        state.scale = next
+                        state.lastOffset = state.offset
+                        state.lastScale = 1
+                    }
+                    return nil
+                }
+
                 if state.isZoomed {
                     guard abs(deltaX) > 0.01 || abs(deltaY) > 0.01 else {
                         return event
@@ -984,7 +1000,7 @@ private struct ZoomablePhotoView: View {
                     state.lastOffset = state.offset
                     state.lastScale = 1
                 }
-                return event
+                return nil
             }
         }
 
