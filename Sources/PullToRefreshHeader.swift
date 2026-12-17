@@ -1,9 +1,7 @@
-import AppKit
 import SwiftUI
 
 /// A real row at the top of a scroll view. It grows with a downward pull so
-/// the cue lives in the content instead of floating over it. The scroll view
-/// itself has its elasticity turned off by the configurator below.
+/// the cue lives in the content instead of floating over it.
 struct PullToRefreshHeader: View {
     let progress: CGFloat
     let isReady: Bool
@@ -31,58 +29,6 @@ struct PullToRefreshHeader: View {
         .frame(maxWidth: .infinity)
         .frame(height: max(0, progress))
         .clipped()
-        .background(PullToRefreshScrollConfigurator())
-    }
-}
-
-/// Marks the enclosing scroll view as a pull-to-refresh surface and stops the
-/// native rubberband so the header can occupy the revealed space instead.
-struct PullToRefreshScrollConfigurator: NSViewRepresentable {
-    func makeNSView(context: Context) -> NSView {
-        ConfiguratorView()
-    }
-
-    func updateNSView(_ nsView: NSView, context: Context) {
-        (nsView as? ConfiguratorView)?.apply()
-    }
-
-    private final class ConfiguratorView: NSView {
-        private weak var configuredScrollView: NSScrollView?
-
-        override func viewDidMoveToWindow() {
-            super.viewDidMoveToWindow()
-            if window == nil {
-                clear()
-            } else {
-                apply()
-            }
-        }
-
-        override func layout() {
-            super.layout()
-            apply()
-        }
-
-        func apply() {
-            guard let scrollView = enclosingScrollView else { return }
-            configuredScrollView = scrollView
-            scrollView.identifier = NSUserInterfaceItemIdentifier(
-                PullToRefreshScroll.identifier
-            )
-            if scrollView.verticalScrollElasticity != .none {
-                scrollView.verticalScrollElasticity = .none
-            }
-        }
-
-        private func clear() {
-            guard let scrollView = configuredScrollView,
-                  scrollView.identifier == NSUserInterfaceItemIdentifier(
-                      PullToRefreshScroll.identifier
-                  ) else {
-                return
-            }
-            scrollView.identifier = nil
-        }
     }
 }
 

@@ -1,6 +1,6 @@
 import SwiftUI
 
-private struct VisibleSkeetPreferenceKey: PreferenceKey {
+struct VisibleSkeetPreferenceKey: PreferenceKey {
     static let defaultValue: [String: CGFloat] = [:]
 
     static func reduce(
@@ -9,6 +9,10 @@ private struct VisibleSkeetPreferenceKey: PreferenceKey {
     ) {
         value.merge(nextValue(), uniquingKeysWith: { $1 })
     }
+}
+
+final class VisibleSkeetTracker {
+    var id: String?
 }
 
 struct TimelineView: View {
@@ -27,7 +31,7 @@ struct TimelineView: View {
     @ObservedObject private var savedSearches = SavedSearchStore.shared
 
     @State private var lastReadID: String?
-    @State private var visibleSkeetID: String?
+    @State private var visibleSkeetTracker = VisibleSkeetTracker()
     @State private var restoredScrollID: String?
     @State private var didRestoreReadMarker = false
     @State private var didRestoreScrollPosition = false
@@ -195,7 +199,7 @@ struct TimelineView: View {
         )
         let firstID = appliedFirstID ?? skeets.first?.id
         if let firstID {
-            visibleSkeetID = firstID
+            visibleSkeetTracker.id = firstID
             saveReadMarker(firstID)
         }
 
@@ -230,12 +234,9 @@ struct TimelineView: View {
             ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(spacing: 0) {
-                        PullToRefreshHeader(
-                            progress: model.pullToRefreshProgress,
-                            isReady: model.isPullToRefreshReady,
-                            isRefreshing: model.isPullRefreshing
-                        )
-                        .id("timeline-top-\(feedKey ?? "none")")
+                        Color.clear
+                            .frame(height: 1)
+                            .id("timeline-top-\(feedKey ?? "none")")
 
                         if skeets.isEmpty {
                             if isLoadingContent {
@@ -320,9 +321,6 @@ struct TimelineView: View {
                 .onChange(of: restoreRequest) {
                     attemptPositionRestore(using: proxy)
                 }
-                .onChange(of: visibleSkeetID) { _, newValue in
-                    scheduleReadMarkerSave(newValue)
-                }
                 .onChange(of: model.showNewSkeetsRequestID) { _, _ in
                     guard case .home = source, isActiveDestination else { return }
                     showPendingSkeets(using: proxy)
@@ -330,7 +328,7 @@ struct TimelineView: View {
                 .onDisappear {
                     readMarkerSaveTask?.cancel()
                     readMarkerRestoreTask?.cancel()
-                    saveReadMarker(visibleSkeetID ?? skeets.first?.id)
+                    saveReadMarker(visibleSkeetTracker.id ?? skeets.first?.id)
                 }
             }
         }
@@ -416,8 +414,8 @@ struct TimelineView: View {
         didRestoreScrollPosition = false
         restoredScrollID = nil
         restoreRequest += 1
-        if visibleSkeetID != nil {
-            visibleSkeetID = nil
+        if visibleSkeetTracker.id != nil {
+            visibleSkeetTracker.id = nil
         }
         guard let feedKey else {
             lastReadID = nil
@@ -489,8 +487,9 @@ struct TimelineView: View {
         // Prefer the last row that starts at or above the top edge. That is the
         // row at the top of the timeline.
         let candidate = ordered.last(where: { $0.value <= 0 }) ?? ordered.first
-        guard let candidate, candidate.key != visibleSkeetID else { return }
-        visibleSkeetID = candidate.key
+        guard let candidate, candidate.key != visibleSkeetTracker.id else { return }
+        visibleSkeetTracker.id = candidate.key
+        scheduleReadMarkerSave(candidate.key)
     }
 
     private func scheduleReadMarkerSave(_ skeetID: String?) {

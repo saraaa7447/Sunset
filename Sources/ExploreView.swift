@@ -5,7 +5,7 @@ struct ExploreView: View {
     @EnvironmentObject private var model: AppModel
     @EnvironmentObject private var live: LiveDataController
     @ObservedObject private var savedSearches = SavedSearchStore.shared
-    @State private var visibleItemID: String?
+    @State private var visibleItemTracker = VisibleSkeetTracker()
     @State private var restoredItemID: String?
     @State private var activeScrollKey: String?
     @State private var scrollSaveTask: Task<Void, Never>?
@@ -113,11 +113,6 @@ struct ExploreView: View {
                     noResults
                 } else {
                     LazyVStack(spacing: 0) {
-                        PullToRefreshHeader(
-                            progress: model.pullToRefreshProgress,
-                            isReady: model.isPullToRefreshReady,
-                            isRefreshing: model.isPullRefreshing
-                        )
 
                         if !visibleAccounts.isEmpty {
                             SectionHeading(title: "People")
@@ -160,13 +155,8 @@ struct ExploreView: View {
                             }
                         }
                     }
-                    .scrollTargetLayout()
                     .padding(.bottom, 24)
                 }
-            }
-            .scrollPosition(id: $visibleItemID, anchor: .top)
-            .onChange(of: visibleItemID) { _, newValue in
-                scheduleScrollSave(newValue)
             }
             .onChange(of: results.accounts.count) { _, _ in
                 restoreScrollIfPossible()
@@ -179,12 +169,12 @@ struct ExploreView: View {
             }
             .onDisappear {
                 scrollSaveTask?.cancel()
-                saveScrollPosition(visibleItemID)
+                saveScrollPosition(visibleItemTracker.id)
             }
         }
         .background(Theme.contentBackground)
         .onChange(of: trimmedQuery) { oldQuery, newQuery in
-            if !oldQuery.isEmpty, let visibleItemID {
+            if !oldQuery.isEmpty, let visibleItemID = visibleItemTracker.id {
                 ScrollPositionStore.setLastVisible(
                     accountID: store.currentAccount.id,
                     scope: model.scrollScope,
@@ -192,7 +182,7 @@ struct ExploreView: View {
                     itemID: visibleItemID
                 )
             }
-            visibleItemID = nil
+            visibleItemTracker.id = nil
             restoredItemID = nil
             activeScrollKey = newQuery.isEmpty ? nil : "search-\(newQuery)"
         }
@@ -234,7 +224,7 @@ struct ExploreView: View {
     private func loadScrollPosition(query: String) {
         scrollSaveTask?.cancel()
         restoredItemID = nil
-        visibleItemID = nil
+        visibleItemTracker.id = nil
         activeScrollKey = "search-\(query)"
         guard let saved = ScrollPositionStore.lastVisible(
             accountID: store.currentAccount.id,
@@ -251,18 +241,18 @@ struct ExploreView: View {
         scrollSaveTask?.cancel()
         activeScrollKey = nil
         restoredItemID = nil
-        visibleItemID = nil
+        visibleItemTracker.id = nil
     }
 
     private func restoreScrollIfPossible() {
         guard live.currentSearchQuery == trimmedQuery,
-              visibleItemID == nil,
+              visibleItemTracker.id == nil,
               let restoredItemID,
               results.accounts.contains(where: { $0.id == restoredItemID })
                 || results.skeets.contains(where: { $0.id == restoredItemID }) else {
             return
         }
-        visibleItemID = restoredItemID
+        visibleItemTracker.id = restoredItemID
         self.restoredItemID = nil
     }
 
@@ -394,11 +384,6 @@ struct ExploreView: View {
 
     private var hint: some View {
         VStack(alignment: .leading, spacing: 0) {
-            PullToRefreshHeader(
-                progress: model.pullToRefreshProgress,
-                isReady: model.isPullToRefreshReady,
-                isRefreshing: model.isPullRefreshing
-            )
 
             if hasTrendContent {
                 trendingSection

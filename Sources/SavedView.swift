@@ -135,11 +135,6 @@ struct SavedView: View {
             } else {
                 ScrollView {
                     LazyVStack(spacing: 0) {
-                        PullToRefreshHeader(
-                            progress: model.pullToRefreshProgress,
-                            isReady: model.isPullToRefreshReady,
-                            isRefreshing: model.isPullRefreshing
-                        )
 
                         ForEach(folders.folders) { folder in
                             Button {
@@ -252,11 +247,6 @@ struct SavedView: View {
             } else {
                 ScrollView {
                     LazyVStack(spacing: 0) {
-                        PullToRefreshHeader(
-                            progress: model.pullToRefreshProgress,
-                            isReady: model.isPullToRefreshReady,
-                            isRefreshing: model.isPullRefreshing
-                        )
 
                         ForEach(skeets) { skeet in
                             SkeetRowView(skeet: skeet)

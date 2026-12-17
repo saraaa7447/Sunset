@@ -280,12 +280,6 @@ final class MainWindowController: NSObject, NSWindowDelegate {
 
         if phase.contains(.began) || phase.contains(.mayBegin) {
             beginPullToRefresh(event)
-        } else if !isTrackingPullToRefresh,
-                  !phase.contains(.ended),
-                  !phase.contains(.cancelled),
-                  phase.contains(.changed),
-                  event.scrollingDeltaY > 0 {
-            beginPullToRefresh(event)
         }
 
         guard isTrackingPullToRefresh else { return event }
@@ -319,7 +313,6 @@ final class MainWindowController: NSObject, NSWindowDelegate {
             resetPullToRefresh()
             return consumed ? nil : event
         }
-        scrollView.verticalScrollElasticity = .none
 
         pullRefreshDistanceX += event.scrollingDeltaX
         pullRefreshDistanceY = min(
@@ -406,7 +399,6 @@ final class MainWindowController: NSObject, NSWindowDelegate {
                 guard scrollView.identifier == Self.pullRefreshIdentifier else {
                     return nil
                 }
-                scrollView.verticalScrollElasticity = .none
                 let contentWidth = scrollView.documentView?.bounds.width ?? 0
                 let visibleWidth = scrollView.contentView.bounds.width
                 if contentWidth > visibleWidth + 1 {
