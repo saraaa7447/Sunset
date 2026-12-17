@@ -122,25 +122,24 @@ struct ImageViewerView: View {
                 emptyState
             }
 
-            if isHovering {
-                ViewerHoverControls(
-                    skeet: currentSkeet,
-                    media: media,
-                    currentMedia: currentMedia,
-                    selectedIndex: model.selectedIndex,
-                    canZoom: canZoomImage,
-                    isZoomed: isZoomed,
-                    showsPostActions: showsPostActions,
-                    onZoomIn: { zoomCommand = ZoomCommand(.zoomIn) },
-                    onZoomOut: { zoomCommand = ZoomCommand(.zoomOut) },
-                    onResetZoom: { zoomCommand = ZoomCommand(.reset) },
-                    onSave: { if let media = currentMedia { MediaDownload.save(media) } },
-                    onOpenOriginal: { if let url = currentSourceURL { NSWorkspace.shared.open(url) } },
-                    onPrevious: { model.showPrevious() },
-                    onNext: { model.showNext() }
-                )
-                .transition(.opacity)
-            }
+            ViewerHoverControls(
+                skeet: currentSkeet,
+                media: media,
+                currentMedia: currentMedia,
+                selectedIndex: model.selectedIndex,
+                canZoom: canZoomImage,
+                isZoomed: isZoomed,
+                showsPostActions: showsPostActions,
+                onZoomIn: { zoomCommand = ZoomCommand(.zoomIn) },
+                onZoomOut: { zoomCommand = ZoomCommand(.zoomOut) },
+                onResetZoom: { zoomCommand = ZoomCommand(.reset) },
+                onSave: { if let media = currentMedia { MediaDownload.save(media) } },
+                onOpenOriginal: { if let url = currentSourceURL { NSWorkspace.shared.open(url) } },
+                onPrevious: { model.showPrevious() },
+                onNext: { model.showNext() }
+            )
+            .opacity(isHovering ? 1 : 0)
+            .allowsHitTesting(isHovering)
 
         }
         .ignoresSafeArea()
@@ -148,7 +147,10 @@ struct ImageViewerView: View {
         .background(Color.black)
         .background(
             HoverTrackingView { hovering in
-                isHovering = hovering
+                guard isHovering != hovering else { return }
+                withAnimation(.easeInOut(duration: 0.15)) {
+                    isHovering = hovering
+                }
             }
         )
         .background(
@@ -703,7 +705,10 @@ private struct LiveTextImageView: NSViewRepresentable {
         context.coordinator.menuDelegate?.provider = customMenuItems
         context.coordinator.menuDelegate?.analysis = analysis
         let wantsInteraction = isInteractive && analysis != nil
-        overlay.preferredInteractionTypes = wantsInteraction ? .automatic : []
+        let desired: ImageAnalysisOverlayView.InteractionTypes = wantsInteraction ? .automatic : []
+        if overlay.preferredInteractionTypes != desired {
+            overlay.preferredInteractionTypes = desired
+        }
     }
 
     func makeCoordinator() -> Coordinator { Coordinator() }
