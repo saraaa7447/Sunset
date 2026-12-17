@@ -984,6 +984,28 @@ def serialize_quoted(embed: Any, viewer_did: str | None = None) -> dict[str, Any
     }
 
 
+def embedded_skeet_dict(skeet: dict[str, Any] | None) -> dict[str, Any] | None:
+    """Build an embedded card from an already serialized skeet dictionary."""
+    if not skeet:
+        return None
+    author = to_dict(skeet.get("author"))
+    return {
+        "id": skeet.get("id"),
+        "status_id": skeet.get("status_id"),
+        "text": skeet.get("text"),
+        "link_facets": skeet.get("link_facets") or [],
+        "author": author.get("name") or "Unknown",
+        "handle": author.get("handle") or "unknown",
+        "username": author.get("handle") or "unknown",
+        "author_avatar_url": author.get("profile_image_url") or "",
+        "author_is_verified": bool(author.get("is_verified")),
+        "created_at": skeet.get("created_at"),
+        "media": skeet.get("media") or [],
+        "is_sensitive": bool(skeet.get("is_sensitive")),
+        "viewer_did": "",
+    }
+
+
 def embedded_skeet(skeet: Any, viewer_did: str | None = None) -> dict[str, Any] | None:
     """Build an embedded card from a full Bluesky skeet view."""
     if not skeet:
@@ -3124,6 +3146,21 @@ class Bridge:
             ancestor_node = to_dict(parent_node)
         ancestors_serialized.reverse()
 
+        # Ancestors already contain their parents in this list, so build each
+        # reply_context locally instead of fetching it again. This makes the
+        # "replying to" card show up immediately in the detail ancestor rows.
+        ancestors_by_id = {
+            str(item.get("id") or ""): item
+            for item in ancestors_serialized
+            if item.get("id")
+        }
+        for item in ancestors_serialized:
+            parent_id = str(item.get("reply_to_id") or "")
+            if parent_id and parent_id in ancestors_by_id:
+                item["reply_context"] = embedded_skeet_dict(
+                    ancestors_by_id[parent_id]
+                )
+
         reply_posts: list[dict[str, Any]] = []
 
         def collect_replies(value: Any, depth: int = 0) -> None:
@@ -3182,10 +3219,15 @@ class Bridge:
                 ancestors_serialized = [serialize_skeet(parent, viewer, bookmarks)]
                 main_serialized["reply_context"] = embedded_skeet(parent, viewer)
 
-        if main_serialized.get("reply_context") is None and nearest_parent_post is not None:
-            main_serialized["reply_context"] = embedded_skeet(
-                nearest_parent_post, viewer
-            )
+        if nearest_parent_post is not None:
+            if not main_serialized.get("reply_to_id"):
+                main_serialized["reply_to_id"] = str(
+                    nearest_parent_post.get("uri") or ""
+                ) or None
+            if main_serialized.get("reply_context") is None:
+                main_serialized["reply_context"] = embedded_skeet(
+                    nearest_parent_post, viewer
+                )
 
         return {
             "skeet": main_serialized,

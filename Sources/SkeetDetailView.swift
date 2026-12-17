@@ -46,15 +46,55 @@ struct SkeetDetailView: View {
     /// Ancestors of the current skeet, oldest first, so the direct parent sits
     /// right above the skeet.
     private var ancestorChain: [Skeet] {
-        var chain: [Skeet] = []
-        var seen: Set<String> = [AppStore.canonicalSkeetID(current.id)]
-        var cursor: Skeet = current
+        let currentID = AppStore.canonicalSkeetID(current.id)
 
-        for _ in 0..<detailAncestorLimit {
+        // The thread endpoint returns the full parent chain. Walk it from the
+        // current post so every parent keeps its own reply_to_id link; store
+        // copies are only used for live action state (bookmark/like counts).
+        if let fetched = live.detailAncestorsByID[currentID], !fetched.isEmpty {
+            var chain: [Skeet] = []
+            var seen: Set<String> = [currentID]
+            var cursor: Skeet = current
+            for _ in 0..<detailAncestorLimit {
+                guard let rawParentID = cursor.replyToID, !rawParentID.isEmpty else { break }
+                let parentID = AppStore.canonicalSkeetID(rawParentID)
+                guard !seen.contains(parentID),
+                      let fetchedAncestor = fetched.first(where: {
+                          AppStore.canonicalSkeetID($0.id) == parentID
+                              || AppStore.canonicalSkeetID($0.statusID) == parentID
+                      }) else { break }
+
+                var display = fetchedAncestor
+                if let cached = store.skeet(withID: parentID), cached.author.handle != "blocked" {
+                    display.isBookmarked = cached.isBookmarked
+                    display.bookmarkCount = cached.bookmarkCount
+                    display.isLiked = cached.isLiked
+                    display.likeCount = cached.likeCount
+                    display.isReskeeted = cached.isReskeeted
+                    display.reskeetCount = cached.reskeetCount
+                    display.replyCount = cached.replyCount
+                    display.deletedAt = cached.deletedAt
+                    display.deletedReason = cached.deletedReason
+                }
+                chain.append(display)
+                seen.insert(parentID)
+                cursor = display
+            }
+            DebugLog.write("ancestorChain fetched count=\(chain.count) ids=\(chain.map { $0.id })")
+            return chain.reversed()
+        }
+
+        var chain: [Skeet] = []
+        var seen: Set<String> = [currentID]
+        var cursor: Skeet = current
+        DebugLog.write("ancestorChain start current.id=\(current.id) statusID=\(current.statusID) replyToID=\(current.replyToID ?? "nil") replyContext=\(current.replyContext?.statusID ?? "nil")")
+
+        for step in 0..<detailAncestorLimit {
             if let rawParentID = cursor.replyToID, !rawParentID.isEmpty {
                 let parentID = AppStore.canonicalSkeetID(rawParentID)
                 if !seen.contains(parentID) {
                     if let parent = store.skeet(withID: parentID) {
+                        DebugLog.write("ancestorChain step=\(step) found parent by replyToID id=\(parent.id) replyToID=\(parent.replyToID ?? "nil") ctx=\(parent.replyContext?.statusID ?? "nil")")
                         chain.append(parent)
                         seen.insert(parentID)
                         cursor = parent
@@ -66,7 +106,10 @@ struct SkeetDetailView: View {
                        let placeholder = context.placeholderSkeet(
                            account: store.profileAccount(for: context.authorHandle)
                        ) {
+                        DebugLog.write("ancestorChain step=\(step) placeholder from replyToID/context match parentID=\(parentID)")
                         chain.append(placeholder)
+                    } else {
+                        DebugLog.write("ancestorChain step=\(step) MISS replyToID parentID=\(parentID) cursor=\(cursor.id) cursorCtx=\(cursor.replyContext?.statusID ?? "nil")")
                     }
                     break
                 }
@@ -78,6 +121,7 @@ struct SkeetDetailView: View {
                 let id = AppStore.canonicalSkeetID(rawID)
                 if !seen.contains(id) {
                     if let parent = store.skeet(withID: id) {
+                        DebugLog.write("ancestorChain step=\(step) found parent by context id=\(parent.id) replyToID=\(parent.replyToID ?? "nil") ctx=\(parent.replyContext?.statusID ?? "nil")")
                         chain.append(parent)
                         seen.insert(id)
                         cursor = parent
@@ -87,15 +131,20 @@ struct SkeetDetailView: View {
                     if let placeholder = context.placeholderSkeet(
                         account: store.profileAccount(for: context.authorHandle)
                     ) {
+                        DebugLog.write("ancestorChain step=\(step) placeholder from context id=\(id)")
                         chain.append(placeholder)
+                    } else {
+                        DebugLog.write("ancestorChain step=\(step) MISS context id=\(id)")
                     }
                     break
                 }
             }
 
+            DebugLog.write("ancestorChain step=\(step) no parent cursor=\(cursor.id)")
             break
         }
 
+        DebugLog.write("ancestorChain result count=\(chain.count) ids=\(chain.map { $0.id })")
         return chain.reversed()
     }
 

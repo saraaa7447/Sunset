@@ -85,6 +85,10 @@ final class LiveDataController: ObservableObject {
     /// Blocked thread nodes for each opened detail. The IDs come straight from
     /// Bluesky, so a saved copy cannot move the label to another skeet.
     @Published private(set) var blockedSkeetIDsByDetail: [String: Set<String>] = [:]
+    /// Full parent chain returned by the thread endpoint, keyed by the opened
+    /// skeet. SkeetDetailView builds its ancestor rows from this so every
+    /// parent keeps its own reply_to_id link up to the root.
+    @Published private(set) var detailAncestorsByID: [String: [Skeet]] = [:]
     @Published private(set) var lastError: String?
     @Published private(set) var cookieCount = 0
     @Published private(set) var isBootstrapping = true
@@ -2872,14 +2876,21 @@ final class LiveDataController: ObservableObject {
                 store.setReplies(skeetID: resolvedID, replies: mapped.replies)
             }
             blockedSkeetIDsByDetail[skeet.id] = blockedIDs
+            // Publish the full parent chain before any further state changes so
+            // SkeetDetailView can render every ancestor, not just one level.
+            detailAncestorsByID[AppStore.canonicalSkeetID(skeet.id)] = mapped.ancestors
+            detailAncestorsByID[AppStore.canonicalSkeetID(mapped.skeet?.id ?? skeet.id)] = mapped.ancestors
             let ancestorIDs = Set(mapped.ancestors.map(\.id))
             var persistedDetail: Skeet?
             var persistedAncestors: [Skeet] = []
 
+            // Store the main post first so the detail view gets replyToID/replyContext
+            // even if ancestor storage fails.
             if let detail = mapped.skeet {
                 if detail.isBlocked {
                     let display = await savedCopy(of: detail, archived: archived) ?? detail
                     let hasSavedCopy = display.author.handle != "blocked"
+                    DebugLog.write("main store blocked start id=\(detail.id)")
                     store.setDetailSkeet(display, archive: hasSavedCopy)
                     store.replaceSkeet(id: skeet.id, with: display, archive: hasSavedCopy)
                     for context in allModels() {
@@ -2896,15 +2907,21 @@ final class LiveDataController: ObservableObject {
                         store.setDetailSkeet(parent)
                     }
                     persistedAncestors.append(contentsOf: restored)
+                    DebugLog.write("main store blocked done id=\(detail.id)")
                 } else {
+                    DebugLog.write("main store start id=\(detail.id) replyTo=\(detail.replyToID ?? "nil")")
                     store.setDetailSkeet(detail)
+                    DebugLog.write("main store after setDetailSkeet")
                     store.replaceSkeet(id: skeet.id, with: detail)
+                    DebugLog.write("main store after replaceSkeet")
                     for context in allModels() {
                         context.skeetWasUpdated(oldID: skeet.id, skeet: detail)
                     }
+                    DebugLog.write("main store after skeetWasUpdated")
                     persistedDetail = detail
                 }
             }
+            DebugLog.write("loadSkeetDetail id=\(skeet.id) statusID=\(skeet.statusID) mapped.main=\(mapped.skeet?.id ?? "nil") mapped.main.replyToID=\(mapped.skeet?.replyToID ?? "nil") ancestors=\(mapped.ancestors.map { "\($0.id)|replyTo=\($0.replyToID ?? "nil")" }) replies=\(mapped.replies.count)")
 
             var restoredIDs = Set<String>()
             for ancestor in mapped.ancestors {
@@ -2930,6 +2947,7 @@ final class LiveDataController: ObservableObject {
                     persistedAncestors.append(ancestor)
                     restoredIDs.insert(ancestor.id)
                 }
+                DebugLog.write("stored ancestor id=\(ancestor.id) statusID=\(ancestor.statusID) replyTo=\(ancestor.replyToID ?? "nil")")
             }
             // Refresh action state for every reply in the thread, including
             // rows on pages that were not reloaded.

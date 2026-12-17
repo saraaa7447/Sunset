@@ -213,6 +213,13 @@ struct DetailPane: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .clipped()
+            .overlay(alignment: .top) {
+                PullToRefreshIndicator(
+                    progress: model.pullToRefreshProgress,
+                    isReady: model.isPullToRefreshReady,
+                    isRefreshing: model.isPullRefreshing
+                )
+            }
         }
         .background(Theme.contentBackground)
         .overlay(alignment: .bottom) {

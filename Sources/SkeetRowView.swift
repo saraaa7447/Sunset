@@ -472,7 +472,11 @@ struct SkeetActionRow: View {
                 count: skeet.bookmarkCount,
                 color: skeet.isBookmarked ? Theme.bookmarkColor : Theme.textSecondary
             ) {
+                let resolved = store.skeet(withID: skeet.id)
+                DebugLog.write("bookmark tap id=\(skeet.id) statusID=\(skeet.statusID) canonical=\(AppStore.canonicalSkeetID(skeet.id)) isBookmarked=\(skeet.isBookmarked) resolvedMatch=\(resolved?.id ?? "nil") resolvedBookmarked=\(resolved?.isBookmarked.description ?? "nil")")
                 store.toggleBookmark(skeet)
+                let after = store.skeet(withID: skeet.id)
+                DebugLog.write("bookmark after mutate resolved=\(after?.id ?? "nil") bookmarked=\(after?.isBookmarked.description ?? "nil")")
                 if live.isConnected {
                     Task { await live.toggleBookmark(skeet, model: model) }
                 }

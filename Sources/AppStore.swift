@@ -481,14 +481,25 @@ final class AppStore: ObservableObject {
     }
 
     func skeet(withID id: String) -> Skeet? {
-        if let skeet = skeetsByID[id] { return skeet }
-        if let skeet = detailSkeets[id] {
+        let canonical = Self.canonicalSkeetID(id)
+        if let skeet = skeetsByID[id] ?? skeetsByID[canonical] { return skeet }
+        if let skeet = detailSkeets[id] ?? detailSkeets[canonical] {
+            indexSkeet(skeet)
+            return skeet
+        }
+        if let skeet = detailSkeets.values.first(where: {
+            $0.id == id || $0.id == canonical || Self.canonicalSkeetID($0.id) == canonical
+            || Self.canonicalSkeetID($0.statusID) == canonical
+        }) {
             indexSkeet(skeet)
             return skeet
         }
 
         func find<C: Swift.Collection>(_ collection: C) -> Skeet? where C.Element == Skeet {
-            guard let skeet = collection.first(where: { $0.id == id }) else { return nil }
+            guard let skeet = collection.first(where: {
+                $0.id == id || $0.id == canonical || Self.canonicalSkeetID($0.id) == canonical
+                || Self.canonicalSkeetID($0.statusID) == canonical
+            }) else { return nil }
             indexSkeet(skeet)
             return skeet
         }
@@ -1092,6 +1103,7 @@ final class AppStore: ObservableObject {
     }
 
     func toggleLike(_ skeet: Skeet) {
+        ensureSkeetCached(skeet)
         mutateSkeet(id: skeet.id) { skeet in
             skeet.isLiked.toggle()
             skeet.likeCount = max(0, skeet.likeCount + (skeet.isLiked ? 1 : -1))
@@ -1108,6 +1120,7 @@ final class AppStore: ObservableObject {
     }
 
     func toggleReskeet(_ skeet: Skeet) {
+        ensureSkeetCached(skeet)
         mutateSkeet(id: skeet.id) { skeet in
             skeet.isReskeeted.toggle()
             skeet.reskeetCount = max(0, skeet.reskeetCount + (skeet.isReskeeted ? 1 : -1))
@@ -1123,7 +1136,27 @@ final class AppStore: ObservableObject {
         }
     }
 
+    /// Ensures a skeet exists in mutable caches so optimistic toggles work
+    /// for detail/placeholder rows that aren't in feed arrays.
+    private func ensureSkeetCached(_ skeet: Skeet) {
+        let canonical = Self.canonicalSkeetID(skeet.id)
+        if skeetsByID[skeet.id] != nil || skeetsByID[canonical] != nil
+            || detailSkeets[skeet.id] != nil || detailSkeets[canonical] != nil {
+            return
+        }
+        // Present in a feed array? mutateSkeet will find it.
+        if homeSkeets.contains(where: { Self.canonicalSkeetID($0.id) == canonical })
+            || followingSkeets.contains(where: { Self.canonicalSkeetID($0.id) == canonical })
+            || bookmarkedSkeets.contains(where: { Self.canonicalSkeetID($0.id) == canonical })
+            || searchSkeets.contains(where: { Self.canonicalSkeetID($0.id) == canonical }) {
+            return
+        }
+        detailSkeets[skeet.id] = skeet
+        indexSkeet(skeet)
+    }
+
     func toggleBookmark(_ skeet: Skeet) {
+        ensureSkeetCached(skeet)
         mutateSkeet(id: skeet.id) { skeet in
             skeet.isBookmarked.toggle()
             skeet.bookmarkCount = max(
@@ -1310,9 +1343,12 @@ final class AppStore: ObservableObject {
                 if updated == nil { updated = result }
             }
         }
-        if var detail = detailSkeets[id] {
+        let canonical = Self.canonicalSkeetID(id)
+        let detailKey = detailSkeets[id] != nil ? id : (detailSkeets[canonical] != nil ? canonical : nil)
+        if let detailKey, var detail = detailSkeets[detailKey] {
             transform(&detail)
-            detailSkeets[id] = detail
+            detailSkeets[detailKey] = detail
+            if detail.id != detailKey { detailSkeets[detail.id] = detail }
             if updated == nil { updated = detail }
         }
 
@@ -1332,7 +1368,10 @@ final class AppStore: ObservableObject {
         id: String,
         _ transform: (inout Skeet) -> Void
     ) -> Skeet? {
-        guard let index = skeets.firstIndex(where: { $0.id == id }) else { return nil }
+        let canonical = Self.canonicalSkeetID(id)
+        guard let index = skeets.firstIndex(where: {
+            $0.id == id || $0.id == canonical || Self.canonicalSkeetID($0.id) == canonical
+        }) else { return nil }
         transform(&skeets[index])
         return skeets[index]
     }
