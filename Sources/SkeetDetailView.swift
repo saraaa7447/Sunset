@@ -201,58 +201,51 @@ struct SkeetDetailView: View {
                         .padding(.horizontal, 20)
                         .padding(.top, ancestors.isEmpty ? 4 : 12)
 
-                    Rectangle()
-                        .fill(Theme.chromeSeparator)
-                        .frame(height: 1)
-                        .padding(.top, 14)
+                    let isLoadingReplies = live.isLoadingSkeetDetail || isWaitingForReplies
+                    let showRepliesSection = !replyList.isEmpty
+                        || (loadedReplyCount == 0 && current.replyCount > 0)
 
-                    HStack {
+                    if showRepliesSection {
+                        Rectangle()
+                            .fill(Theme.chromeSeparator)
+                            .frame(height: 1)
+                            .padding(.top, 14)
+
                         Text("Replies")
                             .font(Theme.inter(17, weight: .bold))
                             .foregroundColor(Theme.textPrimary)
-                        Spacer()
-                        Text("\(replyCount)")
-                            .font(Theme.inter(13, weight: .medium))
-                            .foregroundColor(Theme.textSecondary)
-                    }
-                    .padding(.horizontal, 20)
-                    .padding(.top, 14)
-                    .padding(.bottom, 4)
+                            .padding(.horizontal, 20)
+                            .padding(.top, 14)
+                            .padding(.bottom, 4)
 
-                    if replyList.isEmpty {
-                        if live.isLoadingSkeetDetail || isWaitingForReplies {
-                            HStack(spacing: 8) {
-                                ProgressView()
-                                    .controlSize(.small)
-                                    .scaleEffect(0.75)
-                                Text("Loading replies…")
-                                    .font(Theme.inter(13))
-                                    .foregroundColor(Theme.textSecondary)
-                            }
-                            .padding(.horizontal, 20)
-                            .padding(.vertical, 16)
-                        } else if loadedReplyCount == 0, current.replyCount > 0 {
-                            HStack(spacing: 10) {
-                                Text("Replies couldn’t be loaded.")
-                                    .font(Theme.inter(13))
-                                    .foregroundColor(Theme.textSecondary)
-                                Button("Try Again") {
-                                    retryReplies()
+                        if replyList.isEmpty {
+                            if isLoadingReplies {
+                                HStack(spacing: 8) {
+                                    ProgressView()
+                                        .controlSize(.small)
+                                        .scaleEffect(0.75)
+                                    Text("Loading replies…")
+                                        .font(Theme.inter(13))
+                                        .foregroundColor(Theme.textSecondary)
                                 }
-                                .buttonStyle(.plain)
-                                .font(Theme.inter(13, weight: .semibold))
-                                .foregroundColor(Theme.accent)
-                            }
-                            .padding(.horizontal, 20)
-                            .padding(.vertical, 16)
-                        } else {
-                            Text("No replies yet. Start the conversation.")
-                                .font(Theme.inter(13))
-                                .foregroundColor(Theme.textSecondary)
                                 .padding(.horizontal, 20)
                                 .padding(.vertical, 16)
-                        }
-                    } else {
+                            } else if loadedReplyCount == 0, current.replyCount > 0 {
+                                HStack(spacing: 10) {
+                                    Text("Replies couldn’t be loaded.")
+                                        .font(Theme.inter(13))
+                                        .foregroundColor(Theme.textSecondary)
+                                    Button("Try Again") {
+                                        retryReplies()
+                                    }
+                                    .buttonStyle(.plain)
+                                    .font(Theme.inter(13, weight: .semibold))
+                                    .foregroundColor(Theme.accent)
+                                }
+                                .padding(.horizontal, 20)
+                                .padding(.vertical, 16)
+                            }
+                        } else {
                         // Replies arrive in batches of ten. Build them lazily so
                         // a long conversation does not create every row at once.
                         LazyVStack(alignment: .leading, spacing: 0) {
@@ -275,11 +268,12 @@ struct SkeetDetailView: View {
                         }
                     }
 
-                    if live.canLoadMore(feed: replyFeed) {
-                        LoadMoreRow(
-                            isLoading: live.isLoadingMore(feed: replyFeed)
-                        ) {
-                            await live.loadMoreReplies(for: current)
+                        if live.canLoadMore(feed: replyFeed) {
+                            LoadMoreRow(
+                                isLoading: live.isLoadingMore(feed: replyFeed)
+                            ) {
+                                await live.loadMoreReplies(for: current)
+                            }
                         }
                     }
                 }
@@ -302,6 +296,9 @@ struct SkeetDetailView: View {
                 return
             }
             await live.loadSkeetDetail(target)
+        }
+        .onDisappear {
+            isWaitingForReplies = false
         }
         .onChange(of: current.id) { _, _ in
             showTranslation = false
