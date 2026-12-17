@@ -1269,7 +1269,6 @@ final class AppStore: ObservableObject {
     /// Applies an interaction change to every cached copy. Only the changed
     /// skeet is re-indexed, not the whole ID index.
     private func mutateSkeet(id: String, _ transform: (inout Skeet) -> Void) {
-        objectWillChange.send()
         var updated = mutate(&homeSkeets, id: id, transform)
         if updated == nil { updated = mutate(&followingSkeets, id: id, transform) }
         if updated == nil { updated = mutate(&bookmarkedSkeets, id: id, transform) }
@@ -1324,6 +1323,7 @@ final class AppStore: ObservableObject {
             // stale entry.
             rebuildSkeetIndex()
         }
+        objectWillChange.send()
     }
 
     @discardableResult

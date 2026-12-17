@@ -3103,6 +3103,7 @@ class Bridge:
         # oldest first so the detail view can walk `reply_to_id`. A blocked
         # node keeps its URI so a local saved copy can fill in the content.
         ancestors_serialized: list[dict[str, Any]] = []
+        nearest_parent_post: dict[str, Any] | None = None
         ancestor_node = to_dict(thread)
         while len(ancestors_serialized) < DETAIL_ANCESTOR_LIMIT:
             parent_node = field(ancestor_node, "parent", None)
@@ -3110,6 +3111,8 @@ class Bridge:
                 break
             parent_post = thread_view_post(parent_node)
             if parent_post is not None:
+                if nearest_parent_post is None:
+                    nearest_parent_post = parent_post
                 ancestors_serialized.append(
                     serialize_skeet(parent_post, viewer, bookmarks)
                 )
@@ -3178,6 +3181,11 @@ class Bridge:
             if parent:
                 ancestors_serialized = [serialize_skeet(parent, viewer, bookmarks)]
                 main_serialized["reply_context"] = embedded_skeet(parent, viewer)
+
+        if main_serialized.get("reply_context") is None and nearest_parent_post is not None:
+            main_serialized["reply_context"] = embedded_skeet(
+                nearest_parent_post, viewer
+            )
 
         return {
             "skeet": main_serialized,

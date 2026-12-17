@@ -47,45 +47,50 @@ struct SkeetDetailView: View {
     /// right above the skeet.
     private var ancestorChain: [Skeet] {
         var chain: [Skeet] = []
-        var seen: Set<String> = [current.id]
+        var seen: Set<String> = [AppStore.canonicalSkeetID(current.id)]
         var cursor: Skeet = current
 
         for _ in 0..<detailAncestorLimit {
-            if let parentID = cursor.replyToID, !parentID.isEmpty, !seen.contains(parentID) {
-                if let parent = store.skeet(withID: parentID) {
-                    chain.append(parent)
-                    seen.insert(parentID)
-                    cursor = parent
-                    continue
-                }
+            if let rawParentID = cursor.replyToID, !rawParentID.isEmpty {
+                let parentID = AppStore.canonicalSkeetID(rawParentID)
+                if !seen.contains(parentID) {
+                    if let parent = store.skeet(withID: parentID) {
+                        chain.append(parent)
+                        seen.insert(parentID)
+                        cursor = parent
+                        continue
+                    }
 
-                if let context = cursor.replyContext,
-                   context.statusID == parentID,
-                   let placeholder = context.placeholderSkeet(
-                       account: store.profileAccount(for: context.authorHandle)
-                   ) {
-                    chain.append(placeholder)
+                    if let context = cursor.replyContext,
+                       context.statusID.map(AppStore.canonicalSkeetID) == parentID,
+                       let placeholder = context.placeholderSkeet(
+                           account: store.profileAccount(for: context.authorHandle)
+                       ) {
+                        chain.append(placeholder)
+                    }
+                    break
                 }
-                break
             }
 
             if let context = cursor.replyContext,
-               let id = context.statusID,
-               !id.isEmpty,
-               !seen.contains(id) {
-                if let parent = store.skeet(withID: id) {
-                    chain.append(parent)
-                    seen.insert(id)
-                    cursor = parent
-                    continue
-                }
+               let rawID = context.statusID,
+               !rawID.isEmpty {
+                let id = AppStore.canonicalSkeetID(rawID)
+                if !seen.contains(id) {
+                    if let parent = store.skeet(withID: id) {
+                        chain.append(parent)
+                        seen.insert(id)
+                        cursor = parent
+                        continue
+                    }
 
-                if let placeholder = context.placeholderSkeet(
-                    account: store.profileAccount(for: context.authorHandle)
-                ) {
-                    chain.append(placeholder)
+                    if let placeholder = context.placeholderSkeet(
+                        account: store.profileAccount(for: context.authorHandle)
+                    ) {
+                        chain.append(placeholder)
+                    }
+                    break
                 }
-                break
             }
 
             break

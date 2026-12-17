@@ -2723,7 +2723,34 @@ final class LiveDataController: ObservableObject {
         if skeet.replyCount != store.replyThreadDirectCount(for: skeet) {
             return true
         }
+        // A reply opened from a feed can have a fresh reply list but no cached
+        // parents. Fetching the detail again restores the upward thread chain.
+        if !hasCachedAncestorChain(for: skeet) {
+            return true
+        }
         return Date().timeIntervalSince(last) > maxAge
+    }
+
+    /// True when the store already has the full available parent chain. Detail
+    /// payloads include ancestors, while feed rows only include a parent ID.
+    private func hasCachedAncestorChain(for skeet: Skeet) -> Bool {
+        var seen: Set<String> = [AppStore.canonicalSkeetID(skeet.id)]
+        var cursor = skeet
+
+        for _ in 0..<detailAncestorLimit {
+            guard let rawParentID = cursor.replyToID ?? cursor.replyContext?.statusID,
+                  !rawParentID.isEmpty else {
+                return true
+            }
+            let parentID = AppStore.canonicalSkeetID(rawParentID)
+            guard !seen.contains(parentID),
+                  let parent = store.skeet(withID: parentID) else {
+                return false
+            }
+            seen.insert(parentID)
+            cursor = parent
+        }
+        return true
     }
 
     /// Fills a blocked placeholder from the archive or the current store. The
