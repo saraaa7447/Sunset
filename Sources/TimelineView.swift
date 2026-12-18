@@ -110,18 +110,6 @@ struct TimelineView: View {
         "\(store.currentAccount.id)|\(feedKey ?? "none")"
     }
 
-    private var pendingHomeCount: Int {
-        guard case .home = source else { return 0 }
-        switch model.homeTimelineTab {
-        case .forYou:
-            return live.pendingCount(following: false)
-        case .following:
-            return live.pendingCount(following: true)
-        case .savedSearch:
-            return 0
-        }
-    }
-
     /// The timeline stays alive behind skeet details and profile pages. This
     /// flags the visible one so it can refresh quietly when Back reveals it.
     private var isActiveDestination: Bool {
@@ -164,27 +152,6 @@ struct TimelineView: View {
                 await live.refreshActiveContentIfNeeded(model: model)
             }
         }
-    }
-
-    @ViewBuilder
-    private func showNewSkeetsButton(using proxy: ScrollViewProxy) -> some View {
-        Button {
-            showPendingSkeets(using: proxy)
-        } label: {
-            HStack(spacing: 6) {
-                Image(systemName: "arrow.up")
-                    .font(.system(size: 11, weight: .bold))
-                Text("Show new skeets")
-                    .font(Theme.inter(13, weight: .semibold))
-            }
-            .foregroundColor(Theme.accentForeground)
-            .padding(.horizontal, 12)
-            .padding(.vertical, 7)
-            .background(Capsule().fill(Theme.accent))
-            .shadow(color: .black.opacity(0.16), radius: 6, y: 2)
-        }
-        .buttonStyle(.plain)
-        .padding(.top, 10)
     }
 
     private func showPendingSkeets(using proxy: ScrollViewProxy) {
@@ -300,12 +267,6 @@ struct TimelineView: View {
                     updateVisibleSkeet(from: positions)
                 }
                 .background(Theme.contentBackground)
-                .overlay(alignment: .top) {
-                    if pendingHomeCount > 0,
-                       model.pullToRefreshProgress == 0 {
-                        showNewSkeetsButton(using: proxy)
-                    }
-                }
                 .onAppear {
                     attemptPositionRestore(using: proxy)
                 }

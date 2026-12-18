@@ -281,9 +281,10 @@ final class AppModel: ObservableObject {
     }
 
     @Published var toast: Toast?
-    @Published private(set) var pullToRefreshProgress: CGFloat = 0
-    @Published private(set) var isPullRefreshing = false
-    @Published private(set) var isPullToRefreshReady = false
+    let pullToRefresh = PullToRefreshState()
+    var pullToRefreshProgress: CGFloat { pullToRefresh.progress }
+    var isPullRefreshing: Bool { pullToRefresh.isRefreshing }
+    var isPullToRefreshReady: Bool { pullToRefresh.isReady }
     @Published private(set) var showNewSkeetsRequestID: UUID?
     @Published private(set) var canGoForward = false
     private var forwardNavigation: [NavigationSnapshot] = []
@@ -394,38 +395,19 @@ final class AppModel: ObservableObject {
     }
 
     func updatePullToRefresh(progress: CGFloat, ready: Bool) {
-        let clamped = min(max(progress, 0), 92)
-        if abs(pullToRefreshProgress - clamped) >= 0.5 {
-            pullToRefreshProgress = clamped
-        }
-        guard isPullToRefreshReady != ready else { return }
-        isPullToRefreshReady = ready
+        pullToRefresh.update(progress: progress, ready: ready)
     }
 
     func cancelPullToRefresh() {
-        guard pullToRefreshProgress != 0 || isPullToRefreshReady else { return }
-        isPullToRefreshReady = false
-        withAnimation(.easeOut(duration: 0.18)) {
-            pullToRefreshProgress = 0
-        }
+        pullToRefresh.cancel()
     }
 
     func beginPullToRefresh() -> Bool {
-        guard !isPullRefreshing else { return false }
-        isPullRefreshing = true
-        isPullToRefreshReady = false
-        withAnimation(.easeOut(duration: 0.18)) {
-            pullToRefreshProgress = 56
-        }
-        return true
+        pullToRefresh.begin()
     }
 
     func endPullToRefresh() {
-        isPullRefreshing = false
-        isPullToRefreshReady = false
-        withAnimation(.easeOut(duration: 0.18)) {
-            pullToRefreshProgress = 0
-        }
+        pullToRefresh.end()
     }
 
     func requestShowNewSkeets() {
