@@ -2,7 +2,7 @@
 
 # Sunset
 
-Sunset is a native macOS client for ATProto, built with SwiftUI and AppKit. It signs in with an ATProto handle and app password and talks to the account's PDS through the official `atproto` Python SDK, so timelines, profiles, notifications, messages, lists, and moderation actions use live data. Bluesky accounts work as before, and other ATProto providers such as Northsky are supported.
+Sunset is a native macOS client for ATProto, built with SwiftUI and AppKit. It signs in with a handle and app password and talks to the account's PDS through the official `atproto` Python SDK, so timelines, profiles, notifications, messages, lists, and moderation actions use live data. Any ATProto provider can be used, with the service discovered from the handle or entered at sign-in.
 
 The goal is a Mac-first Bluesky client - multi-window architecture, native menus and keyboard shortcuts, drag and drop, Keychain storage, system notifications, and most importantly... no Chromium/Electron RAM-heavy web applications!
 
@@ -80,7 +80,7 @@ Local **Blocked by** observations recorded from authoritative account details ap
 - Edge-to-edge media viewer for photos, GIFs, and videos that pops up in a new window. Supports text selection directly from images and subject copying using macOS Live Text (all the cool native features, amirite). As well as mouse and trackpad friendly zooming gestures.
 - Inline muted autoplay for GIFs and videos.
 - **Copy Skeet as Screenshot**, producing a shareable image with author, text, media, quoted Skeet, verified badges, and the Sunset mark.
-- Link copying with a configurable domain that defaults per provider (`bsky.app` for Bluesky, `northsky.app` for Northsky).
+- Link copying with a configurable domain (default `bsky.app`), since ATProto records are portable across providers.
 
 ### Benefits of a native macOS integration
 
@@ -116,9 +116,9 @@ For direct messages, create an app password with **Direct Message** access enabl
 
 ### Other ATProto providers
 
-By default Sunset detects your PDS from your handle's DID document, so you can sign in with a Northsky handle or a self-hosted ATProto handle without extra setup. If detection fails or your provider needs an explicit server, enter it in the optional **Service** field on the sign-in window, for example `https://northsky.social`. `*.bsky.social` handles keep using Bluesky directly.
+By default Sunset detects your PDS from your handle's DID document, so most handles need no extra setup. If detection fails or your provider needs an explicit server, enter it in the optional **Service** field on the sign-in window (for example, `https://bsky.social`).
 
-The signed-in PDS is saved with the account and inside the session string, so relaunching and one-click sign-in both reconnect to the same provider. Features that depend on Bluesky-specific services (for example Bluesky DMs, labelers, or Shinigami Eyes) may be unavailable on other providers.
+The signed-in PDS is saved with the account and inside the session string, so relaunching and one-click sign-in both reconnect to the same provider. Direct messages use a chat service advertised by the account or provider when one exists, and fall back to Bluesky's hosted chat service otherwise; some providers may not support DMs at all. Shinigami Eyes labels remain tied to Bluesky handles.
 
 ## Local data and privacy
 

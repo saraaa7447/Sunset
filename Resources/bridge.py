@@ -448,7 +448,7 @@ def normalize_service_url(value: Any) -> str | None:
         text = "https://" + text
     parsed = urlparse(text)
     if parsed.scheme not in {"http", "https"} or not parsed.netloc:
-        raise RuntimeError("Service must be a URL, for example https://northsky.social")
+        raise RuntimeError("Service must be a URL, for example https://example.com")
     return f"{parsed.scheme}://{parsed.netloc}"
 
 
@@ -1998,6 +1998,30 @@ def current_pds_from_doc(doc: Any) -> str:
     return ""
 
 
+def normalize_chat_did(value: Any) -> str | None:
+    text = str(value or "").strip()
+    return text if text.startswith("did:") else None
+
+
+def chat_did_from_doc(doc: Any) -> str | None:
+    """Return a service DID if the document advertises a chat service."""
+    data = to_dict(doc)
+    doc_id = str(data.get("id") or "").strip()
+    if not doc_id.startswith("did:"):
+        return None
+    for service in data.get("service", []) or []:
+        item = to_dict(service)
+        service_id = str(item.get("id") or "").lower()
+        service_type = str(item.get("type") or "").lower()
+        if (
+            service_id.endswith("#bsky_chat")
+            or service_type == "bskychatservice"
+            or service_type == "chat.bsky"
+        ):
+            return doc_id
+    return None
+
+
 def unique_history(items: list[dict[str, str]]) -> list[dict[str, str]]:
     ordered = sorted(items, key=lambda item: iso_to_ms(item.get("at")))
     result: list[dict[str, str]] = []
@@ -2047,6 +2071,8 @@ class Bridge:
         self.chat_client: AsyncClient | None = None
         self.session_string: str | None = None
         self._buffered_session: str | None = None
+        self.service: str | None = None
+        self.chat_service_override: str | None = None
 
     def _new_client(self, service: str | None = None) -> AsyncClient:
         # An explicit service (PDS) lets non-Bluesky ATProto accounts sign in.
@@ -2079,10 +2105,54 @@ class Bridge:
         assert self.client is not None
         return self.client
 
+    async def resolve_chat_service_did(self, client: AsyncClient) -> str:
+        """Find the chat service this account's PDS should proxy to.
+
+        Most providers use Bluesky's hosted chat service. A provider that
+        advertises its own #bsky_chat service in the account DID document is
+        honored instead. An explicit override always wins.
+        """
+        if self.chat_service_override:
+            return self.chat_service_override
+        session = getattr(client, "_session", None)
+        found = chat_did_from_doc(
+            field(session, "did_doc", None) or field(session, "didDoc", None)
+        )
+        if found:
+            return found
+        try:
+            did = await self.my_did()
+        except RuntimeError:
+            did = ""
+
+        candidates: list[str] = []
+        if did:
+            candidates.append(str(did))
+        if self.service:
+            host = urlparse(self.service).netloc.split(":")[0]
+            if host:
+                candidates.extend([f"did:web:{host}", f"did:web:chat.{host}"])
+        for candidate in dict.fromkeys(candidates):
+            url = did_document_url(candidate)
+            if not url:
+                continue
+            result = await fetch_public_json(
+                url,
+                f"did-doc-{candidate}",
+                urlparse(url).netloc or "identity directory",
+            )
+            if result.get("available"):
+                found = chat_did_from_doc(result.get("data"))
+                if found:
+                    return found
+        return "did:web:api.bsky.chat"
+
     async def chat(self) -> AsyncClient:
         client = await self.ensure_client()
         if self.chat_client is None:
-            self.chat_client = client.with_bsky_chat_proxy()
+            did = await self.resolve_chat_service_did(client)
+            log_event("chat proxy", did)
+            self.chat_client = client.with_proxy("bsky_chat", did)
         return self.chat_client
 
     async def my_did(self) -> str:
@@ -2097,7 +2167,7 @@ class Bridge:
         auth_did = getattr(client, "_auth_session_did", None)
         if auth_did:
             return str(auth_did)
-        raise RuntimeError("Couldn’t determine the signed-in Bluesky account.")
+        raise RuntimeError("Couldn’t determine the signed-in ATProto account.")
 
     async def viewer_did(self) -> str | None:
         try:
@@ -2158,6 +2228,8 @@ class Bridge:
     async def reset_client(self) -> None:
         self.client = None
         self.chat_client = None
+        self.service = None
+        self.chat_service_override = None
 
     async def login_with_token(self, params: dict[str, Any]) -> dict[str, Any]:
         handle = (
@@ -2188,7 +2260,7 @@ class Bridge:
         service = normalize_service_url(service_param)
         if service is None and not handle.lower().endswith(".bsky.social"):
             # Discover the account's PDS from its DID document so accounts on
-            # Northsky, self-hosted servers, etc. sign in against the right host.
+            # other providers and self-hosted servers reach the right host.
             service = await discover_service_for_handle(handle)
         service = service or DEFAULT_SERVICE_URL
         log_event("login service", f"{handle}: {service}")
@@ -2202,7 +2274,12 @@ class Bridge:
             self._buffered_session = session_string
 
         self.client = client
-        self.chat_client = client.with_bsky_chat_proxy()
+        self.service = service
+        # Resolve the chat proxy on first DM use so sign-in stays fast.
+        self.chat_client = None
+        self.chat_service_override = normalize_chat_did(
+            params.get("chat_service") or params.get("chat_did")
+        )
         user = serialize_user(profile or await self.my_profile(), await self.viewer_did())
         return {
             "user": user,
@@ -2213,6 +2290,9 @@ class Bridge:
         }
 
     async def set_cookies(self, params: Any) -> dict[str, Any]:
+        chat_service_param = None
+        if isinstance(params, dict):
+            chat_service_param = params.get("chat_service") or params.get("chat_did")
         if isinstance(params, dict) and isinstance(params.get("cookies"), (dict, str)):
             params = params["cookies"]
         session_string = session_string_from(params)
@@ -2226,7 +2306,9 @@ class Bridge:
         client = self._new_client(service)
         await client.login(session_string=session_string)
         self.client = client
-        self.chat_client = client.with_bsky_chat_proxy()
+        self.service = service
+        self.chat_client = None
+        self.chat_service_override = normalize_chat_did(chat_service_param)
         self.session_string = session_string
         user = None
         try:

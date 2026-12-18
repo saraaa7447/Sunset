@@ -223,7 +223,7 @@ final class LiveDataController: ObservableObject {
         }
     }
 
-    /// Keep stored service values as a PDS origin, e.g. https://northsky.social.
+    /// Keep stored service values as a PDS origin, e.g. https://example.com.
     private static func normalizedService(_ raw: String?) -> String? {
         var text = raw?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         if text.isEmpty { return nil }
@@ -347,19 +347,6 @@ final class LiveDataController: ObservableObject {
             avatarURL: account.avatarURL,
             service: service
         )
-        var models: [AppModel] = []
-        if let model { models.append(model) }
-        for candidate in allModels() where !models.contains(where: { $0 === candidate }) {
-            models.append(candidate)
-        }
-        for target in models {
-            let previousDefault = SkeetLinkSettings.defaultDomain(for: target.currentService)
-            let newDefault = SkeetLinkSettings.defaultDomain(for: service)
-            if target.skeetLinkDomain == previousDefault {
-                target.skeetLinkDomain = newDefault
-            }
-            target.currentService = service
-        }
         searchToken += 1
         isLoadingSearch = false
         loadingSavedSearchIDs.removeAll()

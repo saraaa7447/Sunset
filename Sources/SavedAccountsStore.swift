@@ -10,7 +10,7 @@ struct SavedAccount: Codable, Identifiable, Hashable {
     var avatarURL: URL?
     var hasAppPassword: Bool
     var lastUsedAt: Date
-    /// Origin of the account's PDS (e.g. https://northsky.social). Nil for
+    /// Origin of the account's PDS (e.g. https://example.com). Nil for
     /// accounts saved before multi-provider support; treated as bsky.social.
     var service: String?
 

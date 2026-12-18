@@ -27,20 +27,6 @@ enum SkeetLinkSettings {
         return value.isEmpty ? defaultDomain : value
     }
 
-    /// Default link host for the signed-in account's PDS. ATProto records are
-    /// portable, so providers without a known app view keep the Bluesky host.
-    static func defaultDomain(for service: String?) -> String {
-        guard let service, !service.isEmpty else { return defaultDomain }
-        let host = normalizedDomain(service).lowercased()
-        if host == "bsky.social" || host.hasSuffix(".bsky.social") || host == "bsky.app" {
-            return defaultDomain
-        }
-        if host.contains("northsky") {
-            return host == "northsky.app" ? host : "northsky.app"
-        }
-        return defaultDomain
-    }
-
     static func link(for skeet: Skeet, domain: String) -> String {
         let host = normalizedDomain(domain)
         let handle = skeet.author.handle.trimmingCharacters(in: CharacterSet(charactersIn: "@"))

@@ -1,6 +1,13 @@
 import AppKit
 import SwiftUI
 
+private struct LoginContentHeightKey: PreferenceKey {
+    static var defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+        value = max(value, nextValue())
+    }
+}
+
 struct LoginView: View {
     private enum Field: Hashable {
         case handle
@@ -16,6 +23,7 @@ struct LoginView: View {
     @State private var appPassword = ""
     @State private var service = ""
     @FocusState private var focusedField: Field?
+    var onContentHeightChange: ((CGFloat) -> Void)?
 
     var body: some View {
         ScrollView {
@@ -28,8 +36,8 @@ struct LoginView: View {
 
                 VStack(alignment: .leading, spacing: 12) {
                     credentialField(
-                        title: "ATProto handle",
-                        prompt: "you.bsky.social or you.northsky.social",
+                        title: "Handle",
+                        prompt: "example.bsky.app",
                         text: $handle,
                         field: .handle,
                         secure: false
@@ -46,12 +54,12 @@ struct LoginView: View {
                     VStack(alignment: .leading, spacing: 5) {
                         credentialField(
                             title: "Service (optional)",
-                            prompt: "https://northsky.social",
+                            prompt: "https://bsky.social",
                             text: $service,
                             field: .service,
                             secure: false
                         )
-                        Text("Leave blank to detect your PDS from your handle. Bluesky accounts can leave this empty.")
+                        Text("Leave blank to detect the service from your handle.")
                             .font(Theme.inter(10))
                             .foregroundColor(Theme.textSecondary)
                             .fixedSize(horizontal: false, vertical: true)
@@ -90,6 +98,7 @@ struct LoginView: View {
                 }
                 .buttonStyle(.plain)
                 .disabled(!canSubmit)
+                .padding(.top, 12)
 
                 if live.loginError != nil, !live.isLoggingIn {
                     Button("Retry") {
@@ -105,10 +114,22 @@ struct LoginView: View {
             .padding(.horizontal, 24)
             .padding(.top, 36)
             .padding(.bottom, 24)
+            .fixedSize(horizontal: false, vertical: true)
             .frame(maxWidth: .infinity, alignment: .topLeading)
+            .background(
+                GeometryReader { proxy in
+                    Color.clear.preference(
+                        key: LoginContentHeightKey.self,
+                        value: proxy.size.height
+                    )
+                }
+            )
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Theme.contentBackground)
+        .onPreferenceChange(LoginContentHeightKey.self) { height in
+            onContentHeightChange?(height)
+        }
         .onAppear {
             focusedField = handle.isEmpty ? .handle : nil
             savedAccounts.hydrateAvatarsFromArchive()
@@ -143,15 +164,9 @@ struct LoginView: View {
                 }
             }
 
-            VStack(spacing: 2) {
-                Text("Sign in to Sunset")
-                    .font(Theme.inter(20, weight: .bold))
-                    .foregroundColor(Theme.textPrimary)
-
-                Text("Use your ATProto account to continue")
-                    .font(Theme.inter(12))
-                    .foregroundColor(Theme.textSecondary)
-            }
+            Text("Sign in to Sunset")
+                .font(Theme.inter(20, weight: .bold))
+                .foregroundColor(Theme.textPrimary)
         }
         .frame(maxWidth: .infinity)
         .padding(.bottom, 2)
