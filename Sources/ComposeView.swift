@@ -1495,34 +1495,11 @@ struct ComposeView: View {
                                 }
                             }
                             .overlay(alignment: .bottomLeading) {
-                                Button {
-                                    windows.openAltTextEditor(
-                                        controller: controller,
-                                        attachmentID: attachment.id
-                                    )
-                                } label: {
-                                    HStack(spacing: 3) {
-                                        Image(systemName: attachment.altText
-                                            .trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                                            ? "text.bubble"
-                                            : "checkmark")
-                                            .font(.system(size: 8, weight: .bold))
-                                        Text("ALT")
-                                            .font(Theme.inter(8, weight: .bold))
-                                    }
-                                    .foregroundColor(.white)
-                                    .padding(.horizontal, 5)
-                                    .frame(height: 18)
-                                    .background(Capsule().fill(.black.opacity(0.68)))
-                                }
-                                .buttonStyle(.plain)
-                                .padding(4)
-                                .help(
-                                    attachment.altText
-                                        .trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                                        ? "Add alt text"
-                                        : "Edit alt text"
+                                AltTextPopoverButton(
+                                    controller: controller,
+                                    attachmentID: attachment.id
                                 )
+                                .padding(4)
                             }
                             .overlay(alignment: .topLeading) {
                                 if attachment.isSensitive {
@@ -1635,6 +1612,42 @@ struct ComposeView: View {
         .foregroundColor(Theme.textSecondary)
         .padding(.horizontal, 16)
         .padding(.vertical, 8)
+    }
+}
+
+private struct AltTextPopoverButton: View {
+    @ObservedObject var controller: ComposeController
+    let attachmentID: UUID
+    @State private var showingAltText = false
+
+    private var hasAltText: Bool {
+        !(controller.attachment(withID: attachmentID)?.altText
+            .trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+    }
+
+    var body: some View {
+        Button {
+            showingAltText = true
+        } label: {
+            HStack(spacing: 3) {
+                Image(systemName: hasAltText ? "checkmark" : "text.bubble")
+                    .font(.system(size: 8, weight: .bold))
+                Text("ALT")
+                    .font(Theme.inter(8, weight: .bold))
+            }
+            .foregroundColor(.white)
+            .padding(.horizontal, 5)
+            .frame(height: 18)
+            .background(Capsule().fill(.black.opacity(0.68)))
+        }
+        .buttonStyle(.plain)
+        .popover(isPresented: $showingAltText, arrowEdge: .bottom) {
+            AttachmentDetailsEditor(
+                controller: controller,
+                attachmentID: attachmentID
+            )
+        }
+        .help(hasAltText ? "Edit alt text" : "Add alt text")
     }
 }
 

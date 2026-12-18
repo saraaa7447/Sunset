@@ -11,7 +11,7 @@ struct ProfileView: View {
     @EnvironmentObject private var windows: WindowCoordinator
     @ObservedObject private var shinigamiEyes = ShinigamiEyesStore.shared
     @State private var isLoadingTab = false
-    @State private var visibleSkeetID: String?
+    @State private var visibleSkeetTracker = VisibleSkeetTracker()
     @State private var pendingRestoreID: String?
     @State private var activeScrollFeed: String?
     @State private var scrollSaveTask: Task<Void, Never>?
@@ -198,11 +198,6 @@ struct ProfileView: View {
             ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(spacing: 0) {
-                        PullToRefreshHeader(
-                            progress: model.pullToRefreshProgress,
-                            isReady: model.isPullToRefreshReady,
-                            isRefreshing: model.isPullRefreshing
-                        )
 
                         Color.clear
                             .frame(height: 1)
@@ -241,14 +236,29 @@ struct ProfileView: View {
                         .padding(.top, 60)
                     } else {
                         ForEach(Array(skeetList.enumerated()), id: \.element.id) { index, skeet in
-                            SkeetRowView(skeet: skeet)
-                                .id(skeet.id)
-                            if index < skeetList.count - 1 {
-                                Rectangle()
-                                    .fill(Theme.chromeSeparator)
-                                    .frame(height: 1)
-                                    .padding(.leading, 72)
+                            VStack(spacing: 0) {
+                                SkeetRowView(skeet: skeet)
+                                    .id(skeet.id)
+                                if index < skeetList.count - 1 {
+                                    Rectangle()
+                                        .fill(Theme.chromeSeparator)
+                                        .frame(height: 1)
+                                        .padding(.leading, 72)
+                                }
                             }
+                            .background(
+                                GeometryReader { geometry in
+                                    let minY = geometry.frame(
+                                        in: .named("profileScroll")
+                                    ).minY
+                                    Color.clear.preference(
+                                        key: VisibleSkeetPreferenceKey.self,
+                                        value: (minY > -300 && minY < 300)
+                                            ? [skeet.id: minY]
+                                            : [:]
+                                    )
+                                }
+                            )
                         }
 
                         if live.canLoadMore(feed: profileFeed) {
@@ -261,42 +271,44 @@ struct ProfileView: View {
                         }
                     }
                 }
-                .scrollTargetLayout()
                 .padding(.bottom, 24)
             }
-            .scrollPosition(id: $visibleSkeetID, anchor: .top)
-            .onChange(of: visibleSkeetID) { _, newValue in
-                scheduleScrollSave(newValue)
+            .coordinateSpace(name: "profileScroll")
+            .onPreferenceChange(VisibleSkeetPreferenceKey.self) { positions in
+                updateVisibleSkeet(from: positions)
             }
             .onChange(of: skeetList.count) { _, _ in
-                restoreScrollIfPossible()
+                restoreScrollIfPossible(using: proxy)
             }
             .onChange(of: pendingRestoreID) { _, _ in
-                restoreScrollIfPossible()
+                restoreScrollIfPossible(using: proxy)
             }
-                .onDisappear {
-                    scrollSaveTask?.cancel()
-                    saveScrollPosition(visibleSkeetID)
+            .onAppear {
+                restoreScrollIfPossible(using: proxy)
+            }
+            .onDisappear {
+                scrollSaveTask?.cancel()
+                saveScrollPosition(visibleSkeetTracker.id)
+            }
+            .onChange(of: model.selectedPanel) { _, newPanel in
+                guard newPanel == .profile,
+                      !showsBackButton,
+                      model.selectedProfile == nil,
+                      model.selectedListName == nil,
+                      model.selectedSkeet == nil,
+                      current.id == store.currentAccount.id else { return }
+                scrollSaveTask?.cancel()
+                pendingRestoreID = nil
+                visibleSkeetTracker.id = nil
+                ScrollPositionStore.clear(
+                    accountID: store.currentAccount.id,
+                    feed: profileFeed,
+                    scope: model.scrollScope
+                )
+                DispatchQueue.main.async {
+                    proxy.scrollTo(profileTopID, anchor: .top)
                 }
-                .onChange(of: model.selectedPanel) { _, newPanel in
-                    guard newPanel == .profile,
-                          !showsBackButton,
-                          model.selectedProfile == nil,
-                          model.selectedListName == nil,
-                          model.selectedSkeet == nil,
-                          current.id == store.currentAccount.id else { return }
-                    scrollSaveTask?.cancel()
-                    pendingRestoreID = nil
-                    visibleSkeetID = nil
-                    ScrollPositionStore.clear(
-                        accountID: store.currentAccount.id,
-                        feed: profileFeed,
-                        scope: model.scrollScope
-                    )
-                    DispatchQueue.main.async {
-                        proxy.scrollTo(profileTopID, anchor: .top)
-                    }
-                }
+            }
             }
         }
         .background(Theme.contentBackground)
@@ -310,7 +322,7 @@ struct ProfileView: View {
             normalizeSelectedTab()
         }
         .onChange(of: model.selectedProfileTab) { oldTab, newTab in
-            if let visibleSkeetID {
+            if let visibleSkeetID = visibleSkeetTracker.id {
                 ScrollPositionStore.setLastVisible(
                     accountID: store.currentAccount.id,
                     scope: model.scrollScope,
@@ -322,7 +334,7 @@ struct ProfileView: View {
                 )
             }
             pendingRestoreID = nil
-            visibleSkeetID = nil
+            visibleSkeetTracker.id = nil
             activeScrollFeed = LiveDataController.profileFeed(
                 handle: current.handle,
                 tab: newTab
@@ -469,7 +481,7 @@ struct ProfileView: View {
     private func loadScrollPosition() {
         scrollSaveTask?.cancel()
         pendingRestoreID = nil
-        visibleSkeetID = nil
+        visibleSkeetTracker.id = nil
         activeScrollFeed = profileFeed
         guard !isOwnRootProfile else {
             ScrollPositionStore.clear(
@@ -477,7 +489,7 @@ struct ProfileView: View {
                 feed: profileFeed,
                 scope: model.scrollScope
             )
-            visibleSkeetID = profileTopID
+            visibleSkeetTracker.id = profileTopID
             return
         }
         guard let saved = ScrollPositionStore.lastVisible(
@@ -488,18 +500,29 @@ struct ProfileView: View {
             return
         }
         pendingRestoreID = saved
-        restoreScrollIfPossible()
     }
 
-    private func restoreScrollIfPossible() {
+    private func restoreScrollIfPossible(using proxy: ScrollViewProxy) {
         guard !isOwnRootProfile,
-              visibleSkeetID == nil,
+              visibleSkeetTracker.id == nil,
               let pendingRestoreID,
               skeets.contains(where: { $0.id == pendingRestoreID }) else {
             return
         }
-        visibleSkeetID = pendingRestoreID
+        visibleSkeetTracker.id = pendingRestoreID
         self.pendingRestoreID = nil
+        DispatchQueue.main.async {
+            proxy.scrollTo(pendingRestoreID, anchor: .top)
+        }
+    }
+
+    private func updateVisibleSkeet(from positions: [String: CGFloat]) {
+        guard !positions.isEmpty else { return }
+        let ordered = positions.sorted { $0.value < $1.value }
+        let candidate = ordered.last(where: { $0.value <= 0 }) ?? ordered.first
+        guard let candidate, candidate.key != visibleSkeetTracker.id else { return }
+        visibleSkeetTracker.id = candidate.key
+        scheduleScrollSave(candidate.key)
     }
 
     private func scheduleScrollSave(_ skeetID: String?) {

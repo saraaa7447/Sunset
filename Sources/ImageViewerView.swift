@@ -47,6 +47,7 @@ struct ImageViewerView: View {
     let skeet: Skeet
     @ObservedObject var model: ImageViewerModel
     private let onSelect: ((Int) -> Void)?
+    private let showsPostActions: Bool
 
     @EnvironmentObject private var store: AppStore
     @EnvironmentObject private var windows: WindowCoordinator
@@ -59,10 +60,12 @@ struct ImageViewerView: View {
     init(
         skeet: Skeet,
         model: ImageViewerModel,
+        showsPostActions: Bool = true,
         onSelect: ((Int) -> Void)? = nil
     ) {
         self.skeet = skeet
         self.model = model
+        self.showsPostActions = showsPostActions
         self.onSelect = onSelect
     }
 
@@ -119,24 +122,24 @@ struct ImageViewerView: View {
                 emptyState
             }
 
-            if isHovering {
-                ViewerHoverControls(
-                    skeet: currentSkeet,
-                    media: media,
-                    currentMedia: currentMedia,
-                    selectedIndex: model.selectedIndex,
-                    canZoom: canZoomImage,
-                    isZoomed: isZoomed,
-                    onZoomIn: { zoomCommand = ZoomCommand(.zoomIn) },
-                    onZoomOut: { zoomCommand = ZoomCommand(.zoomOut) },
-                    onResetZoom: { zoomCommand = ZoomCommand(.reset) },
-                    onSave: { if let media = currentMedia { MediaDownload.save(media) } },
-                    onOpenOriginal: { if let url = currentSourceURL { NSWorkspace.shared.open(url) } },
-                    onPrevious: { model.showPrevious() },
-                    onNext: { model.showNext() }
-                )
-                .transition(.opacity)
-            }
+            ViewerHoverControls(
+                skeet: currentSkeet,
+                media: media,
+                currentMedia: currentMedia,
+                selectedIndex: model.selectedIndex,
+                canZoom: canZoomImage,
+                isZoomed: isZoomed,
+                showsPostActions: showsPostActions,
+                onZoomIn: { zoomCommand = ZoomCommand(.zoomIn) },
+                onZoomOut: { zoomCommand = ZoomCommand(.zoomOut) },
+                onResetZoom: { zoomCommand = ZoomCommand(.reset) },
+                onSave: { if let media = currentMedia { MediaDownload.save(media) } },
+                onOpenOriginal: { if let url = currentSourceURL { NSWorkspace.shared.open(url) } },
+                onPrevious: { model.showPrevious() },
+                onNext: { model.showNext() }
+            )
+            .opacity(isHovering ? 1 : 0)
+            .allowsHitTesting(isHovering)
 
         }
         .ignoresSafeArea()
@@ -144,7 +147,10 @@ struct ImageViewerView: View {
         .background(Color.black)
         .background(
             HoverTrackingView { hovering in
-                isHovering = hovering
+                guard isHovering != hovering else { return }
+                withAnimation(.easeInOut(duration: 0.15)) {
+                    isHovering = hovering
+                }
             }
         )
         .background(
@@ -341,6 +347,7 @@ private struct ViewerHoverControls: View {
     let selectedIndex: Int
     let canZoom: Bool
     let isZoomed: Bool
+    let showsPostActions: Bool
     let onZoomIn: () -> Void
     let onZoomOut: () -> Void
     let onResetZoom: () -> Void
@@ -507,8 +514,10 @@ private struct ViewerHoverControls: View {
                 }
             }
 
-            SkeetActionRow(skeet: skeet)
-                .frame(maxWidth: .infinity)
+            if showsPostActions {
+                SkeetActionRow(skeet: skeet)
+                    .frame(maxWidth: .infinity)
+            }
         }
         .padding(.horizontal, 18)
         .padding(.top, 12)
@@ -696,7 +705,10 @@ private struct LiveTextImageView: NSViewRepresentable {
         context.coordinator.menuDelegate?.provider = customMenuItems
         context.coordinator.menuDelegate?.analysis = analysis
         let wantsInteraction = isInteractive && analysis != nil
-        overlay.preferredInteractionTypes = wantsInteraction ? .automatic : []
+        let desired: ImageAnalysisOverlayView.InteractionTypes = wantsInteraction ? .automatic : []
+        if overlay.preferredInteractionTypes != desired {
+            overlay.preferredInteractionTypes = desired
+        }
     }
 
     func makeCoordinator() -> Coordinator { Coordinator() }
@@ -948,6 +960,22 @@ private struct ZoomablePhotoView: View {
                     ? event.scrollingDeltaY
                     : event.scrollingDeltaY * 10
 
+                // Mouse wheel: zoom. Trackpad: pan when zoomed, vertical scroll
+                // zooms when not zoomed.
+                if !precise {
+                    guard abs(deltaY) > 0.01 else { return event }
+                    let factor = exp(deltaY * 0.012)
+                    let next = min(max(1, state.scale * factor), 8)
+                    if next <= 1.01 {
+                        state.reset(animated: false)
+                    } else {
+                        state.scale = next
+                        state.lastOffset = state.offset
+                        state.lastScale = 1
+                    }
+                    return nil
+                }
+
                 if state.isZoomed {
                     guard abs(deltaX) > 0.01 || abs(deltaY) > 0.01 else {
                         return event
@@ -977,7 +1005,7 @@ private struct ZoomablePhotoView: View {
                     state.lastOffset = state.offset
                     state.lastScale = 1
                 }
-                return event
+                return nil
             }
         }
 

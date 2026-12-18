@@ -30,6 +30,15 @@ struct SkeetDetailView: View {
         "replies-\(current.id)"
     }
 
+    private func retryReplies() {
+        guard !isWaitingForReplies, !live.isLoadingSkeetDetail else { return }
+        isWaitingForReplies = true
+        Task {
+            await live.loadSkeetDetail(current)
+            isWaitingForReplies = false
+        }
+    }
+
     private var blockedSkeetIDs: Set<String> {
         live.blockedSkeetIDsByDetail[skeet.id] ?? []
     }
@@ -37,51 +46,105 @@ struct SkeetDetailView: View {
     /// Ancestors of the current skeet, oldest first, so the direct parent sits
     /// right above the skeet.
     private var ancestorChain: [Skeet] {
+        let currentID = AppStore.canonicalSkeetID(current.id)
+
+        // The thread endpoint returns the full parent chain. Walk it from the
+        // current post so every parent keeps its own reply_to_id link; store
+        // copies are only used for live action state (bookmark/like counts).
+        if let fetched = live.detailAncestorsByID[currentID], !fetched.isEmpty {
+            var chain: [Skeet] = []
+            var seen: Set<String> = [currentID]
+            var cursor: Skeet = current
+            for _ in 0..<detailAncestorLimit {
+                guard let rawParentID = cursor.replyToID, !rawParentID.isEmpty else { break }
+                let parentID = AppStore.canonicalSkeetID(rawParentID)
+                guard !seen.contains(parentID),
+                      let fetchedAncestor = fetched.first(where: {
+                          AppStore.canonicalSkeetID($0.id) == parentID
+                              || AppStore.canonicalSkeetID($0.statusID) == parentID
+                      }) else { break }
+
+                var display = fetchedAncestor
+                if let cached = store.skeet(withID: parentID), cached.author.handle != "blocked" {
+                    display.isBookmarked = cached.isBookmarked
+                    display.bookmarkCount = cached.bookmarkCount
+                    display.isLiked = cached.isLiked
+                    display.likeCount = cached.likeCount
+                    display.isReskeeted = cached.isReskeeted
+                    display.reskeetCount = cached.reskeetCount
+                    display.replyCount = cached.replyCount
+                    display.deletedAt = cached.deletedAt
+                    display.deletedReason = cached.deletedReason
+                }
+                chain.append(display)
+                seen.insert(parentID)
+                cursor = display
+            }
+            DebugLog.write("ancestorChain fetched count=\(chain.count) ids=\(chain.map { $0.id })")
+            return chain.reversed()
+        }
+
         var chain: [Skeet] = []
-        var seen: Set<String> = [current.id]
+        var seen: Set<String> = [currentID]
         var cursor: Skeet = current
+        DebugLog.write("ancestorChain start current.id=\(current.id) statusID=\(current.statusID) replyToID=\(current.replyToID ?? "nil") replyContext=\(current.replyContext?.statusID ?? "nil")")
 
-        for _ in 0..<detailAncestorLimit {
-            if let parentID = cursor.replyToID, !parentID.isEmpty, !seen.contains(parentID) {
-                if let parent = store.skeet(withID: parentID) {
-                    chain.append(parent)
-                    seen.insert(parentID)
-                    cursor = parent
-                    continue
-                }
+        for step in 0..<detailAncestorLimit {
+            if let rawParentID = cursor.replyToID, !rawParentID.isEmpty {
+                let parentID = AppStore.canonicalSkeetID(rawParentID)
+                if !seen.contains(parentID) {
+                    if let parent = store.skeet(withID: parentID) {
+                        DebugLog.write("ancestorChain step=\(step) found parent by replyToID id=\(parent.id) replyToID=\(parent.replyToID ?? "nil") ctx=\(parent.replyContext?.statusID ?? "nil")")
+                        chain.append(parent)
+                        seen.insert(parentID)
+                        cursor = parent
+                        continue
+                    }
 
-                if let context = cursor.replyContext,
-                   context.statusID == parentID,
-                   let placeholder = context.placeholderSkeet(
-                       account: store.profileAccount(for: context.authorHandle)
-                   ) {
-                    chain.append(placeholder)
+                    if let context = cursor.replyContext,
+                       context.statusID.map(AppStore.canonicalSkeetID) == parentID,
+                       let placeholder = context.placeholderSkeet(
+                           account: store.profileAccount(for: context.authorHandle)
+                       ) {
+                        DebugLog.write("ancestorChain step=\(step) placeholder from replyToID/context match parentID=\(parentID)")
+                        chain.append(placeholder)
+                    } else {
+                        DebugLog.write("ancestorChain step=\(step) MISS replyToID parentID=\(parentID) cursor=\(cursor.id) cursorCtx=\(cursor.replyContext?.statusID ?? "nil")")
+                    }
+                    break
                 }
-                break
             }
 
             if let context = cursor.replyContext,
-               let id = context.statusID,
-               !id.isEmpty,
-               !seen.contains(id) {
-                if let parent = store.skeet(withID: id) {
-                    chain.append(parent)
-                    seen.insert(id)
-                    cursor = parent
-                    continue
-                }
+               let rawID = context.statusID,
+               !rawID.isEmpty {
+                let id = AppStore.canonicalSkeetID(rawID)
+                if !seen.contains(id) {
+                    if let parent = store.skeet(withID: id) {
+                        DebugLog.write("ancestorChain step=\(step) found parent by context id=\(parent.id) replyToID=\(parent.replyToID ?? "nil") ctx=\(parent.replyContext?.statusID ?? "nil")")
+                        chain.append(parent)
+                        seen.insert(id)
+                        cursor = parent
+                        continue
+                    }
 
-                if let placeholder = context.placeholderSkeet(
-                    account: store.profileAccount(for: context.authorHandle)
-                ) {
-                    chain.append(placeholder)
+                    if let placeholder = context.placeholderSkeet(
+                        account: store.profileAccount(for: context.authorHandle)
+                    ) {
+                        DebugLog.write("ancestorChain step=\(step) placeholder from context id=\(id)")
+                        chain.append(placeholder)
+                    } else {
+                        DebugLog.write("ancestorChain step=\(step) MISS context id=\(id)")
+                    }
+                    break
                 }
-                break
             }
 
+            DebugLog.write("ancestorChain step=\(step) no parent cursor=\(cursor.id)")
             break
         }
 
+        DebugLog.write("ancestorChain result count=\(chain.count) ids=\(chain.map { $0.id })")
         return chain.reversed()
     }
 
@@ -139,18 +202,17 @@ struct SkeetDetailView: View {
 
     var body: some View {
         let replyList = threadedReplies
-        let replyCount = replies.count
+        let loadedReplyCount = replies.count
+        // The action row gets its count from Bluesky. When a reply request is
+        // still running (or a cached thread was trimmed) showing the loaded
+        // list's zero makes a healthy thread look empty.
+        let replyCount = max(loadedReplyCount, current.replyCount)
 
         return VStack(spacing: 0) {
             BackButtonRow { model.goBack() }
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
-                    PullToRefreshHeader(
-                        progress: model.pullToRefreshProgress,
-                        isReady: model.isPullToRefreshReady,
-                        isRefreshing: model.isPullRefreshing
-                    )
 
                     let ancestors = ancestorChain
                     if !ancestors.isEmpty {
@@ -188,44 +250,51 @@ struct SkeetDetailView: View {
                         .padding(.horizontal, 20)
                         .padding(.top, ancestors.isEmpty ? 4 : 12)
 
-                    Rectangle()
-                        .fill(Theme.chromeSeparator)
-                        .frame(height: 1)
-                        .padding(.top, 14)
+                    let isLoadingReplies = live.isLoadingSkeetDetail || isWaitingForReplies
+                    let showRepliesSection = !replyList.isEmpty
+                        || (loadedReplyCount == 0 && current.replyCount > 0)
 
-                    HStack {
+                    if showRepliesSection {
+                        Rectangle()
+                            .fill(Theme.chromeSeparator)
+                            .frame(height: 1)
+                            .padding(.top, 14)
+
                         Text("Replies")
                             .font(Theme.inter(17, weight: .bold))
                             .foregroundColor(Theme.textPrimary)
-                        Spacer()
-                        Text("\(replyCount)")
-                            .font(Theme.inter(13, weight: .medium))
-                            .foregroundColor(Theme.textSecondary)
-                    }
-                    .padding(.horizontal, 20)
-                    .padding(.top, 14)
-                    .padding(.bottom, 4)
-
-                    if replyCount == 0 {
-                        if live.isLoadingSkeetDetail || isWaitingForReplies {
-                            HStack(spacing: 8) {
-                                ProgressView()
-                                    .controlSize(.small)
-                                    .scaleEffect(0.75)
-                                Text("Loading replies…")
-                                    .font(Theme.inter(13))
-                                    .foregroundColor(Theme.textSecondary)
-                            }
                             .padding(.horizontal, 20)
-                            .padding(.vertical, 16)
-                        } else {
-                            Text("No replies yet. Start the conversation.")
-                                .font(Theme.inter(13))
-                                .foregroundColor(Theme.textSecondary)
+                            .padding(.top, 14)
+                            .padding(.bottom, 4)
+
+                        if replyList.isEmpty {
+                            if isLoadingReplies {
+                                HStack(spacing: 8) {
+                                    ProgressView()
+                                        .controlSize(.small)
+                                        .scaleEffect(0.75)
+                                    Text("Loading replies…")
+                                        .font(Theme.inter(13))
+                                        .foregroundColor(Theme.textSecondary)
+                                }
                                 .padding(.horizontal, 20)
                                 .padding(.vertical, 16)
-                        }
-                    } else {
+                            } else if loadedReplyCount == 0, current.replyCount > 0 {
+                                HStack(spacing: 10) {
+                                    Text("Replies couldn’t be loaded.")
+                                        .font(Theme.inter(13))
+                                        .foregroundColor(Theme.textSecondary)
+                                    Button("Try Again") {
+                                        retryReplies()
+                                    }
+                                    .buttonStyle(.plain)
+                                    .font(Theme.inter(13, weight: .semibold))
+                                    .foregroundColor(Theme.accent)
+                                }
+                                .padding(.horizontal, 20)
+                                .padding(.vertical, 16)
+                            }
+                        } else {
                         // Replies arrive in batches of ten. Build them lazily so
                         // a long conversation does not create every row at once.
                         LazyVStack(alignment: .leading, spacing: 0) {
@@ -248,11 +317,12 @@ struct SkeetDetailView: View {
                         }
                     }
 
-                    if live.canLoadMore(feed: replyFeed) {
-                        LoadMoreRow(
-                            isLoading: live.isLoadingMore(feed: replyFeed)
-                        ) {
-                            await live.loadMoreReplies(for: current)
+                        if live.canLoadMore(feed: replyFeed) {
+                            LoadMoreRow(
+                                isLoading: live.isLoadingMore(feed: replyFeed)
+                            ) {
+                                await live.loadMoreReplies(for: current)
+                            }
                         }
                     }
                 }
@@ -263,17 +333,21 @@ struct SkeetDetailView: View {
         .background(Theme.contentBackground)
         .environment(\.blockedSkeetIDs, blockedSkeetIDs)
         .task(id: skeet.id) {
-            guard live.needsSkeetDetail(skeet) else { return }
+            guard live.needsSkeetDetail(current) else { return }
             isWaitingForReplies = true
             defer { isWaitingForReplies = false }
             guard let token = await model.navigationGate.waitForSettled() else {
                 return
             }
+            let target = current
             guard model.navigationGate.isCurrent(token),
-                  live.needsSkeetDetail(skeet) else {
+                  live.needsSkeetDetail(target) else {
                 return
             }
-            await live.loadSkeetDetail(skeet)
+            await live.loadSkeetDetail(target)
+        }
+        .onDisappear {
+            isWaitingForReplies = false
         }
         .onChange(of: current.id) { _, _ in
             showTranslation = false

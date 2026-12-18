@@ -984,6 +984,28 @@ def serialize_quoted(embed: Any, viewer_did: str | None = None) -> dict[str, Any
     }
 
 
+def embedded_skeet_dict(skeet: dict[str, Any] | None) -> dict[str, Any] | None:
+    """Build an embedded card from an already serialized skeet dictionary."""
+    if not skeet:
+        return None
+    author = to_dict(skeet.get("author"))
+    return {
+        "id": skeet.get("id"),
+        "status_id": skeet.get("status_id"),
+        "text": skeet.get("text"),
+        "link_facets": skeet.get("link_facets") or [],
+        "author": author.get("name") or "Unknown",
+        "handle": author.get("handle") or "unknown",
+        "username": author.get("handle") or "unknown",
+        "author_avatar_url": author.get("profile_image_url") or "",
+        "author_is_verified": bool(author.get("is_verified")),
+        "created_at": skeet.get("created_at"),
+        "media": skeet.get("media") or [],
+        "is_sensitive": bool(skeet.get("is_sensitive")),
+        "viewer_did": "",
+    }
+
+
 def embedded_skeet(skeet: Any, viewer_did: str | None = None) -> dict[str, Any] | None:
     """Build an embedded card from a full Bluesky skeet view."""
     if not skeet:
@@ -1062,6 +1084,7 @@ def serialize_skeet(
         "created_at": iso_string(record.get("created_at") or data.get("indexed_at")),
         "author": author,
         "reply_count": as_int(data.get("reply_count")),
+        "reply_disabled": as_bool(viewer.get("reply_disabled")),
         "reskeet_count": as_int(data.get("repost_count")),
         "like_count": as_int(data.get("like_count")),
         "favorite_count": as_int(data.get("like_count")),
@@ -3102,6 +3125,7 @@ class Bridge:
         # oldest first so the detail view can walk `reply_to_id`. A blocked
         # node keeps its URI so a local saved copy can fill in the content.
         ancestors_serialized: list[dict[str, Any]] = []
+        nearest_parent_post: dict[str, Any] | None = None
         ancestor_node = to_dict(thread)
         while len(ancestors_serialized) < DETAIL_ANCESTOR_LIMIT:
             parent_node = field(ancestor_node, "parent", None)
@@ -3109,6 +3133,8 @@ class Bridge:
                 break
             parent_post = thread_view_post(parent_node)
             if parent_post is not None:
+                if nearest_parent_post is None:
+                    nearest_parent_post = parent_post
                 ancestors_serialized.append(
                     serialize_skeet(parent_post, viewer, bookmarks)
                 )
@@ -3120,24 +3146,70 @@ class Bridge:
             ancestor_node = to_dict(parent_node)
         ancestors_serialized.reverse()
 
-        replies: list[dict[str, Any]] = []
+        # Ancestors already contain their parents in this list, so build each
+        # reply_context locally instead of fetching it again. This makes the
+        # "replying to" card show up immediately in the detail ancestor rows.
+        ancestors_by_id = {
+            str(item.get("id") or ""): item
+            for item in ancestors_serialized
+            if item.get("id")
+        }
+        for item in ancestors_serialized:
+            parent_id = str(item.get("reply_to_id") or "")
+            if parent_id and parent_id in ancestors_by_id:
+                item["reply_context"] = embedded_skeet_dict(
+                    ancestors_by_id[parent_id]
+                )
+
+        reply_posts: list[dict[str, Any]] = []
 
         def collect_replies(value: Any, depth: int = 0) -> None:
-            if depth > 4 or len(replies) >= 200:
+            if depth > 4 or len(reply_posts) >= 200:
                 return
             node = to_dict(value)
             for reply_node in node.get("replies") or []:
                 reply_post = thread_view_post(reply_node)
-                if reply_post is not None:
-                    replies.append(serialize_skeet(reply_post, viewer, bookmarks))
+                if reply_post is not None and len(reply_posts) < 200:
+                    reply_posts.append(reply_post)
                 collect_replies(reply_node, depth + 1)
 
         collect_replies(thread)
         offset = as_int(params.get("cursor"), 0)
         offset = max(0, offset)
-        page = replies[offset : offset + REPLY_PAGE_SIZE]
+        page_posts = reply_posts[offset : offset + REPLY_PAGE_SIZE]
+        page = [
+            serialize_skeet(reply_post, viewer, bookmarks)
+            for reply_post in page_posts
+        ]
         await self.attach_reply_contexts(page, viewer)
         next_offset = offset + REPLY_PAGE_SIZE
+
+        # Action state for every reply in the thread, not just the current
+        # page. Swift uses this to refresh likes, reskeets and reply counts on
+        # replies that are already cached locally.
+        def reply_action_state(reply_post: dict[str, Any]) -> dict[str, Any]:
+            reply_viewer = to_dict(reply_post.get("viewer"))
+            return {
+                "id": str(reply_post.get("uri") or ""),
+                "reply_count": as_int(reply_post.get("reply_count")),
+                "reply_disabled": as_bool(reply_viewer.get("reply_disabled")),
+                "reskeet_count": as_int(reply_post.get("repost_count")),
+                "like_count": as_int(reply_post.get("like_count")),
+                "bookmark_count": as_int(reply_post.get("bookmark_count")),
+                "is_liked": bool(reply_viewer.get("like")),
+                "is_reskeeted": bool(reply_viewer.get("repost")),
+                "is_bookmarked": bool(reply_viewer.get("bookmarked"))
+                or str(reply_post.get("uri") or "") in bookmarks,
+            }
+
+        reply_ids = [
+            str(reply_post.get("uri") or "")
+            for reply_post in reply_posts
+            if reply_post.get("uri")
+        ]
+        reply_states = [
+            reply_action_state(reply_post) for reply_post in reply_posts
+        ]
 
         if not ancestors_serialized and main_serialized.get("reply_to_id"):
             parent_uri = str(main_serialized["reply_to_id"])
@@ -3147,11 +3219,26 @@ class Bridge:
                 ancestors_serialized = [serialize_skeet(parent, viewer, bookmarks)]
                 main_serialized["reply_context"] = embedded_skeet(parent, viewer)
 
+        if nearest_parent_post is not None:
+            if not main_serialized.get("reply_to_id"):
+                main_serialized["reply_to_id"] = str(
+                    nearest_parent_post.get("uri") or ""
+                ) or None
+            if main_serialized.get("reply_context") is None:
+                main_serialized["reply_context"] = embedded_skeet(
+                    nearest_parent_post, viewer
+                )
+
         return {
             "skeet": main_serialized,
             "ancestors": ancestors_serialized,
             "replies": page,
-            "next_cursor": str(next_offset) if next_offset < len(replies) else None,
+            # A capped response cannot prove that cached replies disappeared,
+            # so Swift only marks deleted rows when the ID list is complete.
+            "replies_truncated": len(reply_posts) >= 200,
+            "reply_ids": reply_ids,
+            "reply_states": reply_states,
+            "next_cursor": str(next_offset) if next_offset < len(reply_posts) else None,
         }
 
     async def notifications(self, params: dict[str, Any]) -> dict[str, Any]:

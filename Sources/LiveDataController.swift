@@ -85,6 +85,10 @@ final class LiveDataController: ObservableObject {
     /// Blocked thread nodes for each opened detail. The IDs come straight from
     /// Bluesky, so a saved copy cannot move the label to another skeet.
     @Published private(set) var blockedSkeetIDsByDetail: [String: Set<String>] = [:]
+    /// Full parent chain returned by the thread endpoint, keyed by the opened
+    /// skeet. SkeetDetailView builds its ancestor rows from this so every
+    /// parent keeps its own reply_to_id link up to the root.
+    @Published private(set) var detailAncestorsByID: [String: [Skeet]] = [:]
     @Published private(set) var lastError: String?
     @Published private(set) var cookieCount = 0
     @Published private(set) var isBootstrapping = true
@@ -756,7 +760,8 @@ final class LiveDataController: ObservableObject {
             store.mergeHomeSkeets(skeets)
         }
         markRefreshed(following ? "following" : "home")
-        return (following ? store.followingSkeets : store.homeSkeets).first?.id
+        let visible = following ? store.followingTimeline() : store.homeTimeline()
+        return visible.first?.id
     }
 
     private func stageHomeSkeets(_ skeets: [Skeet], following: Bool) {
@@ -787,12 +792,23 @@ final class LiveDataController: ObservableObject {
         if pending.count > 200 {
             pending = Array(pending.prefix(200))
         }
+        // A staged reply makes its parent visible inline, so the pair should
+        // count as one pending post.
+        let currentVisible = following
+            ? store.followingTimeline()
+            : store.homeTimeline()
+        let currentIDs = Set(currentVisible.map { AppStore.canonicalSkeetID($0.id) })
+        let raw = following ? store.followingSkeets : store.homeSkeets
+        let prospective = store.visibleSkeets(pending + raw)
+        let count = prospective.filter {
+            !currentIDs.contains(AppStore.canonicalSkeetID($0.id))
+        }.count
         if following {
             pendingFollowingSkeets = pending
-            pendingFollowingCount = pending.count
+            pendingFollowingCount = count
         } else {
             pendingHomeSkeets = pending
-            pendingHomeCount = pending.count
+            pendingHomeCount = count
         }
     }
 
@@ -2691,9 +2707,54 @@ final class LiveDataController: ObservableObject {
     /// Detail screens open often. Reuse a recent detail response instead of
     /// asking Bluesky again.
     func needsSkeetDetail(_ skeet: Skeet, maxAge: TimeInterval = 60) -> Bool {
-        let feed = "replies-\(skeet.id)"
-        guard let last = lastRefreshByFeed[feed] else { return true }
+        let resolvedID = store.skeet(withID: skeet.id)?.id ?? skeet.id
+        let feeds = Set(["replies-\(skeet.id)", "replies-\(resolvedID)"])
+        let last = feeds.compactMap { lastRefreshByFeed[$0] }.max()
+        guard let last else { return true }
+
+        // `AppStore` trims reply threads separately from the freshness
+        // markers. A recent marker must not hide the fact that the reply list
+        // was evicted, because that leaves the detail screen at "0 replies".
+        // An empty cached thread for a post with replies is also suspicious:
+        // the thread endpoint can occasionally return no rows, and caching
+        // that empty result should not hide the conversation for a minute.
+        guard store.hasReplyThread(for: skeet),
+              skeet.replyCount == 0 || store.replyThreadCount(for: skeet) > 0 else {
+            return true
+        }
+        // Reopening a thread should reconcile the first page when the number
+        // of first-level replies no longer matches what Bluesky reports.
+        if skeet.replyCount != store.replyThreadDirectCount(for: skeet) {
+            return true
+        }
+        // A reply opened from a feed can have a fresh reply list but no cached
+        // parents. Fetching the detail again restores the upward thread chain.
+        if !hasCachedAncestorChain(for: skeet) {
+            return true
+        }
         return Date().timeIntervalSince(last) > maxAge
+    }
+
+    /// True when the store already has the full available parent chain. Detail
+    /// payloads include ancestors, while feed rows only include a parent ID.
+    private func hasCachedAncestorChain(for skeet: Skeet) -> Bool {
+        var seen: Set<String> = [AppStore.canonicalSkeetID(skeet.id)]
+        var cursor = skeet
+
+        for _ in 0..<detailAncestorLimit {
+            guard let rawParentID = cursor.replyToID ?? cursor.replyContext?.statusID,
+                  !rawParentID.isEmpty else {
+                return true
+            }
+            let parentID = AppStore.canonicalSkeetID(rawParentID)
+            guard !seen.contains(parentID),
+                  let parent = store.skeet(withID: parentID) else {
+                return false
+            }
+            seen.insert(parentID)
+            cursor = parent
+        }
+        return true
     }
 
     /// Fills a blocked placeholder from the archive or the current store. The
@@ -2751,7 +2812,8 @@ final class LiveDataController: ObservableObject {
     }
 
     func loadSkeetDetail(_ skeet: Skeet, showLoading: Bool = true) async {
-        let feed = "replies-\(skeet.id)"
+        let oldFeed = "replies-\(skeet.id)"
+        let hadLoadedReplies = store.hasReplyThread(for: skeet)
         guard connected, beginRequest("detail-\(skeet.id)") else { return }
         if showLoading {
             isLoadingSkeetDetail = true
@@ -2793,15 +2855,42 @@ final class LiveDataController: ObservableObject {
             if let detail = mapped.skeet, detail.isBlocked {
                 blockedIDs.insert(detail.id)
             }
+            // The thread request can resolve a status alias or a placeholder
+            // to the canonical AT URI. Cache the fetched page before any UI
+            // state changes: updating @Published state can invalidate the
+            // detail view's task, and the replies must already be stored.
+            let resolvedID = store.skeet(withID: skeet.id)?.id
+                ?? mapped.skeet?.id
+                ?? skeet.id
+            let feed = "replies-\(resolvedID)"
+            if resolvedID != skeet.id {
+                store.moveReplyThread(from: skeet.id, to: resolvedID)
+                if let page = pagination.removeValue(forKey: oldFeed) {
+                    pagination[feed] = page
+                }
+                blockedSkeetIDsByDetail[resolvedID] = blockedIDs
+            }
+            if hadLoadedReplies {
+                store.mergeReplies(skeetID: resolvedID, replies: mapped.replies)
+            } else {
+                store.setReplies(skeetID: resolvedID, replies: mapped.replies)
+            }
             blockedSkeetIDsByDetail[skeet.id] = blockedIDs
+            // Publish the full parent chain before any further state changes so
+            // SkeetDetailView can render every ancestor, not just one level.
+            detailAncestorsByID[AppStore.canonicalSkeetID(skeet.id)] = mapped.ancestors
+            detailAncestorsByID[AppStore.canonicalSkeetID(mapped.skeet?.id ?? skeet.id)] = mapped.ancestors
             let ancestorIDs = Set(mapped.ancestors.map(\.id))
             var persistedDetail: Skeet?
             var persistedAncestors: [Skeet] = []
 
+            // Store the main post first so the detail view gets replyToID/replyContext
+            // even if ancestor storage fails.
             if let detail = mapped.skeet {
                 if detail.isBlocked {
                     let display = await savedCopy(of: detail, archived: archived) ?? detail
                     let hasSavedCopy = display.author.handle != "blocked"
+                    DebugLog.write("main store blocked start id=\(detail.id)")
                     store.setDetailSkeet(display, archive: hasSavedCopy)
                     store.replaceSkeet(id: skeet.id, with: display, archive: hasSavedCopy)
                     for context in allModels() {
@@ -2818,15 +2907,21 @@ final class LiveDataController: ObservableObject {
                         store.setDetailSkeet(parent)
                     }
                     persistedAncestors.append(contentsOf: restored)
+                    DebugLog.write("main store blocked done id=\(detail.id)")
                 } else {
+                    DebugLog.write("main store start id=\(detail.id) replyTo=\(detail.replyToID ?? "nil")")
                     store.setDetailSkeet(detail)
+                    DebugLog.write("main store after setDetailSkeet")
                     store.replaceSkeet(id: skeet.id, with: detail)
+                    DebugLog.write("main store after replaceSkeet")
                     for context in allModels() {
                         context.skeetWasUpdated(oldID: skeet.id, skeet: detail)
                     }
+                    DebugLog.write("main store after skeetWasUpdated")
                     persistedDetail = detail
                 }
             }
+            DebugLog.write("loadSkeetDetail id=\(skeet.id) statusID=\(skeet.statusID) mapped.main=\(mapped.skeet?.id ?? "nil") mapped.main.replyToID=\(mapped.skeet?.replyToID ?? "nil") ancestors=\(mapped.ancestors.map { "\($0.id)|replyTo=\($0.replyToID ?? "nil")" }) replies=\(mapped.replies.count)")
 
             var restoredIDs = Set<String>()
             for ancestor in mapped.ancestors {
@@ -2852,8 +2947,37 @@ final class LiveDataController: ObservableObject {
                     persistedAncestors.append(ancestor)
                     restoredIDs.insert(ancestor.id)
                 }
+                DebugLog.write("stored ancestor id=\(ancestor.id) statusID=\(ancestor.statusID) replyTo=\(ancestor.replyToID ?? "nil")")
             }
-            store.setReplies(skeetID: skeet.id, replies: mapped.replies)
+            // Refresh action state for every reply in the thread, including
+            // rows on pages that were not reloaded.
+            let replyStates = LiveMapper.replyStates(from: result)
+            let liveReplyIDs = LiveMapper.replyIDs(from: result)
+            if !replyStates.isEmpty {
+                store.updateReplyActionStates(skeetID: resolvedID, states: replyStates)
+            }
+            // Keep a saved copy of replies that vanished from the server and
+            // give it the same "Deleted" badge the timeline uses. Skip this
+            // when the endpoint returned a capped thread, since absence from a
+            // partial list does not prove a reply was deleted.
+            if hadLoadedReplies, let liveReplyIDs = LiveMapper.replyIDs(from: result) {
+                let missing = store.replyThreadIDs(skeetID: resolvedID)
+                    .subtracting(liveReplyIDs)
+                if !missing.isEmpty {
+                    let reason = "Deleted from Bluesky"
+                    store.markRepliesDeleted(
+                        skeetID: resolvedID,
+                        missingIDs: missing,
+                        reason: reason
+                    )
+                    for id in missing {
+                        SkeetArchiveStore.shared.markDeleted(
+                            skeetID: id,
+                            reason: reason
+                        )
+                    }
+                }
+            }
 
             var fetched = persistedAncestors
             if let persistedDetail {
@@ -2868,10 +2992,15 @@ final class LiveDataController: ObservableObject {
                 SkeetArchiveStore.shared.clearDeleted(skeetID: detail.id)
             }
 
-            pagination[feed] = FeedPagination(
-                nextCursor: LiveMapper.nextCursor(from: result)
-            )
+            if !hadLoadedReplies || pagination[feed] == nil {
+                pagination[feed] = FeedPagination(
+                    nextCursor: LiveMapper.nextCursor(from: result)
+                )
+            }
             markRefreshed(feed)
+            if feed != oldFeed {
+                markRefreshed(oldFeed)
+            }
             lastError = nil
         } catch {
             guard !(error is CancellationError) else { return }
@@ -2903,7 +3032,8 @@ final class LiveDataController: ObservableObject {
     }
 
     func loadMoreReplies(for skeet: Skeet) async {
-        let feed = "replies-\(skeet.id)"
+        let resolvedID = store.skeet(withID: skeet.id)?.id ?? skeet.id
+        let feed = "replies-\(resolvedID)"
         guard connected,
               let cursor = pagination[feed]?.nextCursor,
               beginRequest("more-\(feed)"),
@@ -2919,7 +3049,11 @@ final class LiveDataController: ObservableObject {
             )
             try Task.checkCancellation()
             let replies = try await Self.mapReplies(result)
-            let added = store.appendReplies(skeetID: skeet.id, replies: replies)
+            let added = store.appendReplies(skeetID: resolvedID, replies: replies)
+            let replyStates = LiveMapper.replyStates(from: result)
+            if !replyStates.isEmpty {
+                store.updateReplyActionStates(skeetID: resolvedID, states: replyStates)
+            }
             finishLoadingMore(
                 feed: feed,
                 cursor: added > 0 ? LiveMapper.nextCursor(from: result) : nil
@@ -4041,6 +4175,44 @@ enum LiveMapper {
         return selected.compactMap { skeet(from: $0) }
     }
 
+    /// Canonical IDs of every reply the thread endpoint returned. Nil when the
+    /// response was capped, because absence from a partial list does not prove
+    /// that a cached reply was deleted.
+    static func replyIDs(from result: Any) -> Set<String>? {
+        guard let dictionary = result as? [String: Any] else { return nil }
+        if bool(dictionary["replies_truncated"]) { return nil }
+        guard let raw = dictionary["reply_ids"] as? [String] else { return nil }
+        return Set(raw.map(canonicalReplyID))
+    }
+
+    /// Fresh action state for every reply the thread endpoint returned,
+    /// keyed by canonical reply ID.
+    static func replyStates(from result: Any) -> [String: ReplyActionState] {
+        guard let dictionary = result as? [String: Any],
+              let rawStates = dictionary["reply_states"] as? [[String: Any]] else {
+            return [:]
+        }
+        var states: [String: ReplyActionState] = [:]
+        for item in rawStates {
+            guard let id = string(item["id"]) else { continue }
+            states[canonicalReplyID(id)] = ReplyActionState(
+                replyCount: int(item["reply_count"]),
+                replyDisabled: bool(item["reply_disabled"]),
+                reskeetCount: int(item["reskeet_count"]),
+                likeCount: int(item["like_count"]),
+                bookmarkCount: int(item["bookmark_count"]),
+                isLiked: bool(item["is_liked"]),
+                isReskeeted: bool(item["is_reskeeted"]),
+                isBookmarked: bool(item["is_bookmarked"])
+            )
+        }
+        return states
+    }
+
+    static func canonicalReplyID(_ value: String) -> String {
+        value.split(separator: "|", maxSplits: 1).first.map(String.init) ?? value
+    }
+
     static func detailSkeet(from result: Any) -> Skeet? {
         guard let dictionary = result as? [String: Any],
               let rawSkeet = dictionary["skeet"] as? [String: Any] else {
@@ -4562,6 +4734,7 @@ enum LiveMapper {
             text: string(dictionary["text"]) ?? "",
             date: date(from: string(dictionary["created_at"])),
             replyCount: int(dictionary["reply_count"]),
+            replyDisabled: bool(dictionary["reply_disabled"]),
             reskeetCount: int(dictionary["reskeet_count"]),
             likeCount: int(dictionary["like_count"]),
             bookmarkCount: int(dictionary["bookmark_count"]),

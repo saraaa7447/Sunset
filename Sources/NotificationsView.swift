@@ -53,11 +53,6 @@ struct NotificationsView: View {
 
             ScrollView {
                 LazyVStack(spacing: 0) {
-                    PullToRefreshHeader(
-                        progress: model.pullToRefreshProgress,
-                        isReady: model.isPullToRefreshReady,
-                        isRefreshing: model.isPullRefreshing
-                    )
 
                     if notifications.isEmpty {
                         emptyState

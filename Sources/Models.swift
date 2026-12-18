@@ -813,6 +813,8 @@ struct Skeet: Identifiable, Hashable, Codable, Sendable {
     let text: String
     let date: Date
     var replyCount: Int
+    /// Server-evaluated threadgate result: true when this viewer cannot reply.
+    var replyDisabled: Bool
     var reskeetCount: Int
     var likeCount: Int
     var bookmarkCount: Int
@@ -850,6 +852,7 @@ struct Skeet: Identifiable, Hashable, Codable, Sendable {
         text: String,
         date: Date = Date(),
         replyCount: Int = 0,
+        replyDisabled: Bool = false,
         reskeetCount: Int = 0,
         likeCount: Int = 0,
         bookmarkCount: Int = 0,
@@ -881,6 +884,7 @@ struct Skeet: Identifiable, Hashable, Codable, Sendable {
         self.text = text
         self.date = date
         self.replyCount = replyCount
+        self.replyDisabled = replyDisabled
         self.reskeetCount = reskeetCount
         self.likeCount = likeCount
         self.bookmarkCount = bookmarkCount
@@ -914,6 +918,7 @@ struct Skeet: Identifiable, Hashable, Codable, Sendable {
         case text
         case date
         case replyCount
+        case replyDisabled
         case reskeetCount
         case likeCount
         case bookmarkCount
@@ -949,6 +954,7 @@ struct Skeet: Identifiable, Hashable, Codable, Sendable {
         let text = try c.decodeIfPresent(String.self, forKey: .text) ?? ""
         let date = try c.decodeIfPresent(Date.self, forKey: .date) ?? Date()
         let replyCount = try c.decodeIfPresent(Int.self, forKey: .replyCount) ?? 0
+        let replyDisabled = try c.decodeIfPresent(Bool.self, forKey: .replyDisabled) ?? false
         let reskeetCount = try c.decodeIfPresent(Int.self, forKey: .reskeetCount) ?? 0
         let likeCount = try c.decodeIfPresent(Int.self, forKey: .likeCount) ?? 0
         let bookmarkCount = try c.decodeIfPresent(Int.self, forKey: .bookmarkCount) ?? 0
@@ -981,6 +987,7 @@ struct Skeet: Identifiable, Hashable, Codable, Sendable {
             text: text,
             date: date,
             replyCount: replyCount,
+            replyDisabled: replyDisabled,
             reskeetCount: reskeetCount,
             likeCount: likeCount,
             bookmarkCount: bookmarkCount,

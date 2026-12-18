@@ -14,6 +14,7 @@ private enum DetailDestination {
 struct DetailPane: View {
     @EnvironmentObject private var store: AppStore
     @EnvironmentObject private var model: AppModel
+    @EnvironmentObject private var live: LiveDataController
     @ObservedObject private var savedSearches = SavedSearchStore.shared
 
     /// Layers kept alive behind the current screen. The timeline stays in the
@@ -26,6 +27,23 @@ struct DetailPane: View {
     @State private var visitedPanels: [Panel] = []
 
     private let maximumRetainedPanels = 2
+
+    /// Pending posts on the visible home feed. Feeds the shared top badge so
+    /// "Show new skeets" and pull-to-refresh use the same indicator.
+    private var pendingHomeNewSkeets: Int {
+        guard model.selectedSkeet == nil,
+              model.selectedProfile == nil,
+              model.selectedListName == nil,
+              model.selectedPanel == .home else { return 0 }
+        switch model.homeTimelineTab {
+        case .forYou:
+            return live.pendingCount(following: false)
+        case .following:
+            return live.pendingCount(following: true)
+        case .savedSearch:
+            return 0
+        }
+    }
 
     /// The screen currently on top. It lags the model during a push, so the
     /// outgoing screen slides away, a placeholder slides in, then the real screen fades in.
@@ -213,6 +231,13 @@ struct DetailPane: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .clipped()
+            .overlay(alignment: .top) {
+                PullToRefreshOverlay(
+                    state: model.pullToRefresh,
+                    pendingNewSkeets: pendingHomeNewSkeets,
+                    onShowNewSkeets: { model.requestShowNewSkeets() }
+                )
+            }
         }
         .background(Theme.contentBackground)
         .overlay(alignment: .bottom) {

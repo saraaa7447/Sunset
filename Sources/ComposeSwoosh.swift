@@ -47,9 +47,7 @@ enum ComposeSwoosh {
     }
 
     private static func snapshot(of window: NSWindow) -> NSImage? {
-        guard let view = window.contentView?.superview ?? window.contentView else {
-            return nil
-        }
+        guard let view = window.contentView else { return nil }
         let bounds = view.bounds
         guard bounds.width > 0, bounds.height > 0,
               let representation = view.bitmapImageRepForCachingDisplay(in: bounds) else {
@@ -67,8 +65,17 @@ enum ComposeSwoosh {
         from frame: NSRect,
         on screen: NSScreen?
     ) {
+        let screenFrame = (screen ?? NSScreen.main)?.frame
+            ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+        // Fixed overlay covers the travel area so we animate a layer, not the window.
+        let overlayFrame = NSRect(
+            x: frame.origin.x,
+            y: frame.origin.y,
+            width: frame.width,
+            height: max(frame.height, screenFrame.maxY - frame.origin.y)
+        )
         let overlay = NSWindow(
-            contentRect: frame,
+            contentRect: overlayFrame,
             styleMask: .borderless,
             backing: .buffered,
             defer: false
@@ -82,38 +89,35 @@ enum ComposeSwoosh {
         overlay.animationBehavior = .none
         overlay.collectionBehavior = [.canJoinAllSpaces, .transient, .ignoresCycle]
 
-        let container = NSView(frame: NSRect(origin: .zero, size: frame.size))
+        let container = NSView(frame: NSRect(origin: .zero, size: overlayFrame.size))
         container.wantsLayer = true
 
-        let imageView = NSImageView(frame: container.bounds)
+        let imageFrame = NSRect(
+            x: 0,
+            y: 0,
+            width: frame.width,
+            height: frame.height
+        )
+        let imageView = NSImageView(frame: imageFrame)
         imageView.image = snapshot
         imageView.imageScaling = .scaleAxesIndependently
-        imageView.autoresizingMask = [.width, .height]
         imageView.wantsLayer = true
+        imageView.layer?.contentsGravity = .resize
         container.addSubview(imageView)
 
         overlay.contentView = container
         overlay.orderFrontRegardless()
 
-        let target = targetFrame(for: frame, on: screen)
+        let travel = screenFrame.maxY - frame.origin.y
         NSAnimationContext.runAnimationGroup { context in
             context.duration = travelDuration
             context.timingFunction = CAMediaTimingFunction(name: .easeIn)
-            overlay.animator().setFrame(target, display: true)
+            context.allowsImplicitAnimation = true
+            imageView.animator().frame.origin.y = travel
+            imageView.animator().alphaValue = 0.9
         } completionHandler: {
             overlay.orderOut(nil)
             overlay.close()
         }
-    }
-
-    private static func targetFrame(for frame: NSRect, on screen: NSScreen?) -> NSRect {
-        let screenFrame = (screen ?? NSScreen.main)?.frame
-            ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
-        return NSRect(
-            x: frame.origin.x,
-            y: screenFrame.maxY,
-            width: frame.width,
-            height: frame.height
-        )
     }
 }

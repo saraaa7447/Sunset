@@ -6,8 +6,8 @@ import SwiftUI
 @MainActor
 final class MainWindowController: NSObject, NSWindowDelegate {
     private static let frameDefaultsKey = "Sunset.mainWindowFrame"
-    private static let pullRefreshThreshold: CGFloat = 70
-    private static let pullRefreshMaximum: CGFloat = 92
+    private static let pullRefreshThreshold: CGFloat = 18
+    private static let pullRefreshMaximum: CGFloat = 72
     private static let pullRefreshIdentifier = NSUserInterfaceItemIdentifier(
         PullToRefreshScroll.identifier
     )
@@ -33,6 +33,9 @@ final class MainWindowController: NSObject, NSWindowDelegate {
     private var pullRefreshDistanceY: CGFloat = 0
     private var isTrackingPullToRefresh = false
     private var isPullingToRefresh = false
+    private var pullRefreshBoundsObserver: NSObjectProtocol?
+    private var pullRefreshObservedClipView: NSClipView?
+    private var pullRefreshOriginalElasticity: NSScrollView.Elasticity?
 
     init(
         model: AppModel,
@@ -258,9 +261,10 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         return false
     }
 
-    /// A downward pull at the top of a timeline refreshes only the screen on
-    /// top. While the pull is active its events are consumed, so the native
-    /// rubberband never starts and the growing header owns the revealed space.
+    /// Safe pull-to-refresh: never consumes scroll events and never changes
+    /// scroll elasticity. It observes real top-edge overscroll from the scroll
+    /// view bounds (so it catches the transient trackpad rubber-band) and only
+    /// arms while a precise-delta gesture is active.
     private func handlePullToRefresh(_ event: NSEvent) -> NSEvent? {
         guard event.window === window else { return event }
         guard window.isKeyWindow || window.isMainWindow else { return event }
@@ -269,8 +273,28 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         let phase = event.phase
         let momentum = event.momentumPhase
 
+        if phase.contains(.cancelled) || momentum.contains(.cancelled) {
+            if isPullingToRefresh || model.pullToRefreshProgress > 0 {
+                resetPullToRefresh()
+            }
+            return event
+        }
+
         if !momentum.isEmpty {
-            if isPullingToRefresh {
+            // Momentum is not a user pull; ignore it (end was handled already).
+            if !isTrackingPullToRefresh && model.pullToRefreshProgress > 0 {
+                resetPullToRefresh()
+            }
+            return event
+        }
+
+        guard !model.isPullRefreshing else { return event }
+
+        if phase.contains(.ended) {
+            if isTrackingPullToRefresh {
+                updatePullRefreshFromOverscroll()
+            }
+            if isPullingToRefresh || model.isPullToRefreshReady {
                 finishPullToRefresh()
             } else {
                 resetPullToRefresh()
@@ -278,97 +302,80 @@ final class MainWindowController: NSObject, NSWindowDelegate {
             return event
         }
 
-        if phase.contains(.began) || phase.contains(.mayBegin) {
-            beginPullToRefresh(event)
-        } else if !isTrackingPullToRefresh,
-                  !phase.contains(.ended),
-                  !phase.contains(.cancelled),
-                  phase.contains(.changed),
-                  event.scrollingDeltaY > 0 {
-            beginPullToRefresh(event)
-        }
-
-        guard isTrackingPullToRefresh else { return event }
-
-        if phase.contains(.cancelled) {
-            let consumed = isPullingToRefresh
-            resetPullToRefresh()
-            return consumed ? nil : event
-        }
-
-        if phase.contains(.ended) {
-            let consumed = isPullingToRefresh
-            finishPullToRefresh()
-            return consumed ? nil : event
-        }
-
-        // Mouse wheels do not send phases, so they cannot begin or finish a
-        // pull reliably. Leave them to the scroll view.
-        if phase.isEmpty {
-            resetPullToRefresh()
-            return event
-        }
-
-        guard !model.isPullRefreshing,
-              event.modifierFlags.intersection(
-                  [.command, .option, .control, .shift]
-              ).isEmpty,
-              let scrollView = pullRefreshScrollView,
-              isAtTop(scrollView) else {
-            let consumed = isPullingToRefresh
-            resetPullToRefresh()
-            return consumed ? nil : event
-        }
-        scrollView.verticalScrollElasticity = .none
-
-        pullRefreshDistanceX += event.scrollingDeltaX
-        pullRefreshDistanceY = min(
-            pullRefreshDistanceY + event.scrollingDeltaY,
-            Self.pullRefreshMaximum
-        )
-
-        let horizontal = abs(pullRefreshDistanceX)
-        let vertical = pullRefreshDistanceY
-
-        if !isPullingToRefresh {
-            guard vertical > 0, vertical > horizontal * 1.2 else {
-                resetPullToRefresh()
+        // Arm tracking when a gesture begins at the top, or keep tracking if
+        // already armed for this scroll view.
+        if !isTrackingPullToRefresh {
+            if phase.contains(.began) || phase.contains(.mayBegin) || phase.isEmpty {
+                guard let scrollView = pullRefreshTarget(for: event) else {
+                    return event
+                }
+                beginPullToRefreshTracking(scrollView)
+            } else {
                 return event
             }
-            isPullingToRefresh = true
-        }
-
-        guard horizontal <= vertical * 1.2 else {
+        } else if pullRefreshScrollView == nil {
             resetPullToRefresh()
             return event
         }
 
-        // Reversing past the top hands the rest of the gesture back to the
-        // list so it can scroll into the feed without an extra lift.
-        guard vertical > 0 else {
+        // If the user scrolled away from the top, cancel the pull.
+        if let scrollView = pullRefreshScrollView,
+           !isAtTop(scrollView),
+           !isPullingToRefresh {
             resetPullToRefresh()
-            return event
         }
 
-        model.updatePullToRefresh(
-            progress: vertical,
-            ready: vertical >= Self.pullRefreshThreshold
-        )
-        return nil
+        return event
     }
 
-    private func beginPullToRefresh(_ event: NSEvent) {
+    private func beginPullToRefreshTracking(_ scrollView: NSScrollView) {
         guard !model.isPullRefreshing else { return }
-
-        guard let scrollView = pullRefreshTarget(for: event) else {
-            resetPullToRefresh()
+        if pullRefreshScrollView === scrollView, pullRefreshBoundsObserver != nil {
             return
         }
+        clearPullTracking()
         pullRefreshScrollView = scrollView
-        pullRefreshDistanceX = 0
-        pullRefreshDistanceY = 0
-        isPullingToRefresh = false
+        // Allow elastic overscroll only for this qualified trackpad pull at top.
+        // Restore on clear to avoid changing normal mouse scrolling behavior.
+        pullRefreshOriginalElasticity = scrollView.verticalScrollElasticity
+        scrollView.verticalScrollElasticity = .automatic
         isTrackingPullToRefresh = true
+        isPullingToRefresh = false
+        installPullRefreshBoundsObserver(for: scrollView)
+        updatePullRefreshFromOverscroll()
+    }
+
+    private func installPullRefreshBoundsObserver(for scrollView: NSScrollView) {
+        let clipView = scrollView.contentView
+        clipView.postsBoundsChangedNotifications = true
+        pullRefreshObservedClipView = clipView
+        pullRefreshBoundsObserver = NotificationCenter.default.addObserver(
+            forName: NSView.boundsDidChangeNotification,
+            object: clipView,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.updatePullRefreshFromOverscroll()
+            }
+        }
+    }
+
+    private func updatePullRefreshFromOverscroll() {
+        guard isTrackingPullToRefresh, !model.isPullRefreshing else { return }
+        guard let scrollView = pullRefreshScrollView else { return }
+        let overscroll = overscrollAmount(for: scrollView)
+
+        guard overscroll > 1, isAtTop(scrollView) else {
+            // Don't cancel mid-gesture: the elastic bounce can cross back through
+            // zero before the gesture end event is handled. The event handler
+            // decides when the gesture is over.
+            return
+        }
+
+        isPullingToRefresh = true
+        let progress = min(overscroll, Self.pullRefreshMaximum)
+        let ready = model.isPullToRefreshReady || overscroll >= Self.pullRefreshThreshold
+        model.updatePullToRefresh(progress: progress, ready: ready)
     }
 
     private func resetPullToRefresh() {
@@ -388,6 +395,30 @@ final class MainWindowController: NSObject, NSWindowDelegate {
     }
 
     private func clearPullTracking() {
+        if let observer = pullRefreshBoundsObserver {
+            NotificationCenter.default.removeObserver(observer)
+            pullRefreshBoundsObserver = nil
+        }
+        pullRefreshObservedClipView = nil
+        if let scrollView = pullRefreshScrollView,
+           let original = pullRefreshOriginalElasticity {
+            // Only restore when not overscrolled to avoid a snap.
+            if overscrollAmount(for: scrollView) <= 0.5 {
+                scrollView.verticalScrollElasticity = original
+                pullRefreshOriginalElasticity = nil
+            } else {
+                // Defer restore until the bounce settles.
+                let restoreView = scrollView
+                let restoreValue = original
+                pullRefreshOriginalElasticity = nil
+                DispatchQueue.main.async { [weak restoreView] in
+                    guard let restoreView else { return }
+                    restoreView.verticalScrollElasticity = restoreValue
+                }
+            }
+        } else {
+            pullRefreshOriginalElasticity = nil
+        }
         isTrackingPullToRefresh = false
         isPullingToRefresh = false
         pullRefreshDistanceX = 0
@@ -403,10 +434,6 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         var view = contentView.hitTest(point)
         while let current = view {
             if let scrollView = current as? NSScrollView {
-                guard scrollView.identifier == Self.pullRefreshIdentifier else {
-                    return nil
-                }
-                scrollView.verticalScrollElasticity = .none
                 let contentWidth = scrollView.documentView?.bounds.width ?? 0
                 let visibleWidth = scrollView.contentView.bounds.width
                 if contentWidth > visibleWidth + 1 {
@@ -433,6 +460,8 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         let visibleHeight = scrollView.contentView.bounds.height
         guard documentHeight > visibleHeight + 1 else { return true }
 
+        if overscrollAmount(for: scrollView) > 0 { return true }
+
         if let scroller = scrollView.verticalScroller, scroller.isEnabled {
             return scroller.floatValue <= 0.01
         }
@@ -446,13 +475,29 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         return origin >= maximumOrigin - inset - 2
     }
 
+    private func overscrollAmount(for scrollView: NSScrollView) -> CGFloat {
+        guard let documentView = scrollView.documentView else { return 0 }
+        let clip = scrollView.contentView
+        let originY = clip.bounds.origin.y
+        let topInset = max(0, scrollView.contentInsets.top)
+        if documentView.isFlipped {
+            return max(0, topInset - originY)
+        }
+        let maxY = max(0, documentView.bounds.height - clip.bounds.height)
+        return max(0, originY - maxY - topInset)
+    }
+
     private func triggerPullToRefresh() {
         guard model.beginPullToRefresh() else { return }
         Task { @MainActor [weak self] in
             guard let self else { return }
             await self.onRefresh()
             self.model.requestShowNewSkeets()
-            self.model.endPullToRefresh()
+            self.model.pullToRefresh.reset()
+            // Clear again after the end-of-gesture UI settles.
+            Task { @MainActor [weak self] in
+                self?.model.pullToRefresh.reset()
+            }
         }
     }
 
