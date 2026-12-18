@@ -263,6 +263,9 @@ final class AppModel: ObservableObject {
         }
     }
 
+    /// Origin of the signed-in account's PDS. Used to pick a default link host.
+    var currentService: String?
+
     struct Toast: Identifiable, Equatable {
         let id = UUID()
         let text: String

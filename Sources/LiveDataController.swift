@@ -194,13 +194,19 @@ final class LiveDataController: ObservableObject {
 
         do {
             try await startBridge()
-            _ = try await bridge.request(
+            let sessionResult = try await bridge.request(
                 method: "set_cookies",
                 params: ["cookies": session]
             )
             let result = try await bridge.request(method: "user")
             let account = try LiveMapper.account(fromResult: result)
-            finishLogin(account: account, cookies: session)
+            var service = Self.normalizedService(
+                (sessionResult as? [String: Any])?["service"] as? String
+            )
+            if service == nil {
+                service = SavedAccountsStore.shared.account(for: account.handle)?.service
+            }
+            finishLogin(account: account, cookies: session, service: service)
         } catch {
             bridge.stop()
             connected = false
@@ -212,20 +218,35 @@ final class LiveDataController: ObservableObject {
 
             let message = error.localizedDescription.lowercased()
             loginMessage = message.contains("expired") || message.contains("sign in again")
-                ? "Your saved Bluesky session expired."
-                : "Couldn't validate the saved Bluesky session."
+                ? "Your saved ATProto session expired."
+                : "Couldn't validate the saved ATProto session."
         }
     }
 
-    /// Sign in with a Bluesky handle and app password, save the session, and
-    /// load the home timeline. The app root switches to Home on success.
-    func login(handle: String, appPassword: String) async {
+    /// Keep stored service values as a PDS origin, e.g. https://northsky.social.
+    private static func normalizedService(_ raw: String?) -> String? {
+        var text = raw?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if text.isEmpty { return nil }
+        if !text.contains("://") { text = "https://" + text }
+        guard let url = URL(string: text), let host = url.host, !host.isEmpty else {
+            return nil
+        }
+        var origin = "\(url.scheme ?? "https")://\(host)"
+        if let port = url.port { origin += ":\(port)" }
+        return origin
+    }
+
+    /// Sign in with an ATProto handle and app password, save the session, and
+    /// load the home timeline. A service can target a non-Bluesky PDS directly;
+    /// if omitted, the bridge discovers it from the handle's DID document.
+    func login(handle: String, appPassword: String, service: String? = nil) async {
         let normalizedHandle = handle.trimmingCharacters(in: .whitespacesAndNewlines)
             .replacingOccurrences(of: "@", with: "")
         let password = appPassword.trimmingCharacters(in: .whitespacesAndNewlines)
+        let requestedService = Self.normalizedService(service)
 
         guard !normalizedHandle.isEmpty, !password.isEmpty else {
-            loginError = "Enter both your Bluesky handle and app password."
+            loginError = "Enter both your ATProto handle and app password."
             return
         }
         guard !isLoggingIn else { return }
@@ -242,7 +263,8 @@ final class LiveDataController: ObservableObject {
                 method: "login_with_token",
                 params: [
                     "handle": normalizedHandle,
-                    "password": password
+                    "password": password,
+                    "service": requestedService ?? ""
                 ],
                 timeout: 120
             )
@@ -250,16 +272,20 @@ final class LiveDataController: ObservableObject {
             let responseCookies = (result as? [String: Any])?["cookies"]
             let session = LiveMapper.cookies(from: responseCookies)
                 ?? ["session": ""]
+            let service = Self.normalizedService(
+                (result as? [String: Any])?["service"] as? String
+            ) ?? requestedService
 
             let didSavePassword = SavedAccountsStore.shared.save(
                 handle: account.handle,
                 name: account.name,
                 did: account.id,
                 avatarURL: account.avatarURL,
-                appPassword: password
+                appPassword: password,
+                service: service
             )
 
-            finishLogin(account: account, cookies: session)
+            finishLogin(account: account, cookies: session, service: service)
 
             if !didSavePassword {
                 let message = "Signed in, but macOS Keychain couldn’t save this app password. You may need to enter it again next time."
@@ -286,7 +312,11 @@ final class LiveDataController: ObservableObject {
             loginError = "No saved app password for @\(savedAccount.handle)."
             return
         }
-        await login(handle: savedAccount.handle, appPassword: password)
+        await login(
+            handle: savedAccount.handle,
+            appPassword: password,
+            service: savedAccount.service
+        )
     }
 
     /// Clears a failed login attempt so the user can try again.
@@ -300,7 +330,7 @@ final class LiveDataController: ObservableObject {
         }
     }
 
-    private func finishLogin(account: Account, cookies: [String: String]) {
+    private func finishLogin(account: Account, cookies: [String: String], service: String?) {
         // The bridge may have refreshed the session, so use its latest on-disk copy.
         var cookiesToSave = cookies
         if let latest = Self.loadStoredCookies(),
@@ -314,8 +344,22 @@ final class LiveDataController: ObservableObject {
             handle: account.handle,
             name: account.name,
             did: account.id,
-            avatarURL: account.avatarURL
+            avatarURL: account.avatarURL,
+            service: service
         )
+        var models: [AppModel] = []
+        if let model { models.append(model) }
+        for candidate in allModels() where !models.contains(where: { $0 === candidate }) {
+            models.append(candidate)
+        }
+        for target in models {
+            let previousDefault = SkeetLinkSettings.defaultDomain(for: target.currentService)
+            let newDefault = SkeetLinkSettings.defaultDomain(for: service)
+            if target.skeetLinkDomain == previousDefault {
+                target.skeetLinkDomain = newDefault
+            }
+            target.currentService = service
+        }
         searchToken += 1
         isLoadingSearch = false
         loadingSavedSearchIDs.removeAll()

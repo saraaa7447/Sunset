@@ -1,8 +1,8 @@
 import Foundation
 import Security
 
-/// A remembered Bluesky account. The app password lives in the macOS Keychain
-/// and this file keeps only the handle and profile metadata.
+/// A remembered ATProto account. The app password lives in the macOS Keychain
+/// and this file keeps only the handle, profile metadata, and home PDS.
 struct SavedAccount: Codable, Identifiable, Hashable {
     let handle: String
     var name: String
@@ -10,8 +10,44 @@ struct SavedAccount: Codable, Identifiable, Hashable {
     var avatarURL: URL?
     var hasAppPassword: Bool
     var lastUsedAt: Date
+    /// Origin of the account's PDS (e.g. https://northsky.social). Nil for
+    /// accounts saved before multi-provider support; treated as bsky.social.
+    var service: String?
 
     var id: String { handle.normalizedBlueskyHandle }
+
+    private enum CodingKeys: String, CodingKey {
+        case handle, name, did, avatarURL, hasAppPassword, lastUsedAt, service
+    }
+
+    init(
+        handle: String,
+        name: String,
+        did: String?,
+        avatarURL: URL?,
+        hasAppPassword: Bool,
+        lastUsedAt: Date,
+        service: String? = nil
+    ) {
+        self.handle = handle
+        self.name = name
+        self.did = did
+        self.avatarURL = avatarURL
+        self.hasAppPassword = hasAppPassword
+        self.lastUsedAt = lastUsedAt
+        self.service = service
+    }
+
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        handle = try values.decode(String.self, forKey: .handle)
+        name = try values.decode(String.self, forKey: .name)
+        did = try values.decodeIfPresent(String.self, forKey: .did)
+        avatarURL = try values.decodeIfPresent(URL.self, forKey: .avatarURL)
+        hasAppPassword = try values.decode(Bool.self, forKey: .hasAppPassword)
+        lastUsedAt = try values.decode(Date.self, forKey: .lastUsedAt)
+        service = try values.decodeIfPresent(String.self, forKey: .service)
+    }
 }
 
 /// Remembers accounts that signed in successfully so a failed session restore
@@ -60,7 +96,8 @@ final class SavedAccountsStore: ObservableObject {
         name: String,
         did: String?,
         avatarURL: URL?,
-        appPassword: String
+        appPassword: String,
+        service: String? = nil
     ) -> Bool {
         let key = handle.normalizedBlueskyHandle
         let password = appPassword.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -74,7 +111,8 @@ final class SavedAccountsStore: ObservableObject {
             did: did,
             avatarURL: avatarURL,
             hasAppPassword: didSavePassword,
-            lastUsedAt: Date()
+            lastUsedAt: Date(),
+            service: service
         )
         upsert(account)
         return didSavePassword
@@ -84,7 +122,8 @@ final class SavedAccountsStore: ObservableObject {
         handle: String,
         name: String? = nil,
         did: String? = nil,
-        avatarURL: URL? = nil
+        avatarURL: URL? = nil,
+        service: String? = nil
     ) {
         let key = handle.normalizedBlueskyHandle
         guard var account = account(for: key) else { return }
@@ -97,6 +136,9 @@ final class SavedAccountsStore: ObservableObject {
         }
         if let avatarURL {
             account.avatarURL = avatarURL
+        }
+        if let service, !service.isEmpty {
+            account.service = service
         }
         account.lastUsedAt = Date()
         upsert(account)

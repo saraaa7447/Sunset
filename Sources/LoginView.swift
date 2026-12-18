@@ -5,6 +5,7 @@ struct LoginView: View {
     private enum Field: Hashable {
         case handle
         case appPassword
+        case service
     }
 
     @EnvironmentObject private var model: AppModel
@@ -13,6 +14,7 @@ struct LoginView: View {
 
     @State private var handle = ""
     @State private var appPassword = ""
+    @State private var service = ""
     @FocusState private var focusedField: Field?
 
     var body: some View {
@@ -26,8 +28,8 @@ struct LoginView: View {
 
                 VStack(alignment: .leading, spacing: 12) {
                     credentialField(
-                        title: "Bluesky handle",
-                        prompt: "you.bsky.social",
+                        title: "ATProto handle",
+                        prompt: "you.bsky.social or you.northsky.social",
                         text: $handle,
                         field: .handle,
                         secure: false
@@ -40,6 +42,20 @@ struct LoginView: View {
                         field: .appPassword,
                         secure: true
                     )
+
+                    VStack(alignment: .leading, spacing: 5) {
+                        credentialField(
+                            title: "Service (optional)",
+                            prompt: "https://northsky.social",
+                            text: $service,
+                            field: .service,
+                            secure: false
+                        )
+                        Text("Leave blank to detect your PDS from your handle. Bluesky accounts can leave this empty.")
+                            .font(Theme.inter(10))
+                            .foregroundColor(Theme.textSecondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                 }
 
                 if let message = live.loginError ?? live.loginMessage {
@@ -132,7 +148,7 @@ struct LoginView: View {
                     .font(Theme.inter(20, weight: .bold))
                     .foregroundColor(Theme.textPrimary)
 
-                Text("Use your Bluesky account to continue")
+                Text("Use your ATProto account to continue")
                     .font(Theme.inter(12))
                     .foregroundColor(Theme.textSecondary)
             }
@@ -158,7 +174,7 @@ struct LoginView: View {
                                 .foregroundColor(Theme.textPrimary)
                                 .lineLimit(1)
 
-                            Text("@\(account.handle)")
+                            Text(serviceLabel(for: account))
                                 .font(Theme.inter(10))
                                 .foregroundColor(Theme.textSecondary)
                                 .lineLimit(1)
@@ -257,7 +273,7 @@ struct LoginView: View {
     private func signIn() {
         guard canSubmit else { return }
         Task { @MainActor in
-            await live.login(handle: handle, appPassword: appPassword)
+            await live.login(handle: handle, appPassword: appPassword, service: service)
             completeSignInIfNeeded()
         }
     }
@@ -281,6 +297,7 @@ struct LoginView: View {
         if handle == account.handle {
             handle = ""
             appPassword = ""
+            service = ""
             focusedField = .handle
         }
     }
@@ -322,5 +339,15 @@ struct LoginView: View {
         let parts = name.split(whereSeparator: { $0 == " " || $0 == "." || $0 == "_" }).prefix(2)
         let value = parts.map { String($0.prefix(1)) }.joined().uppercased()
         return value.isEmpty ? "?" : value
+    }
+
+    private func serviceLabel(for account: SavedAccount) -> String {
+        let handleLabel = "@\(account.handle)"
+        guard let raw = account.service, !raw.isEmpty,
+              let url = URL(string: raw.contains("://") ? raw : "https://\(raw)"),
+              let host = url.host, !host.isEmpty else {
+            return handleLabel
+        }
+        return "\(handleLabel) · \(host)"
     }
 }

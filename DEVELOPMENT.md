@@ -1,6 +1,6 @@
 # Sunset development notes
 
-Build, architecture, and smoke-test notes for Sunset. The app signs in with a Bluesky handle and app password and loads live data through a bundled Python helper using `atproto`.
+Build, architecture, and smoke-test notes for Sunset. The app signs in with an ATProto handle and app password and loads live data through a bundled Python helper using `atproto`. The account's PDS is discovered from the handle or supplied in the optional Service field, so non-Bluesky providers such as Northsky work too.
 
 ## Requirements
 
@@ -57,7 +57,9 @@ GitHub Actions workflows live in `.github/workflows/`:
 
 ## Signing in
 
-Use a Bluesky app password, not the account password. Enable **Direct Message** access on the app password if DMs are needed.
+Use an app password from your provider, not the account password. Enable **Direct Message** access on the app password if DMs are needed.
+
+For non-Bluesky accounts the bridge resolves the handle's DID document and uses its advertised PDS as the SDK `base_url`. The optional Service field on the sign-in window overrides detection (for example `https://northsky.social`); `*.bsky.social` handles skip discovery. `set_cookies` reads `pds_endpoint` back out of the session string on launch, so all XRPC calls keep targeting the original provider. Saved accounts record the PDS origin too.
 
 The active session is stored in the macOS Keychain under `Sunset Session` with account `current`. Remembered accounts are stored in `~/Library/Application Support/Sunset/saved-accounts.json` with `0600` permissions. Their app passwords live in the Keychain under `Sunset Saved Accounts`, keyed by lowercase handle.
 
