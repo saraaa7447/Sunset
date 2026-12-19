@@ -2,7 +2,7 @@
 
 # Sunset
 
-Sunset is a native macOS client for Bluesky, built with SwiftUI and AppKit. It signs in with a Bluesky handle and app password and talks to Bluesky through the official `atproto` Python SDK, so timelines, profiles, notifications, messages, lists, and moderation actions use live data.
+Sunset is a native macOS client for ATProto, built with SwiftUI and AppKit. It signs in with a handle and app password and talks to the account's PDS through the official `atproto` Python SDK, so timelines, profiles, notifications, messages, lists, and moderation actions use live data. Any ATProto provider can be used, with the service discovered from the handle or entered at sign-in.
 
 The goal is a Mac-first Bluesky client - multi-window architecture, native menus and keyboard shortcuts, drag and drop, Keychain storage, system notifications, and most importantly... no Chromium/Electron RAM-heavy web applications!
 
@@ -80,7 +80,7 @@ Local **Blocked by** observations recorded from authoritative account details ap
 - Edge-to-edge media viewer for photos, GIFs, and videos that pops up in a new window. Supports text selection directly from images and subject copying using macOS Live Text (all the cool native features, amirite). As well as mouse and trackpad friendly zooming gestures.
 - Inline muted autoplay for GIFs and videos.
 - **Copy Skeet as Screenshot**, producing a shareable image with author, text, media, quoted Skeet, verified badges, and the Sunset mark.
-- Bluesky link copying with a configurable `bsky.app` link domain.
+- Link copying with a configurable domain (default `bsky.app`), since ATProto records are portable across providers.
 
 ### Benefits of a native macOS integration
 
@@ -102,17 +102,23 @@ Local **Blocked by** observations recorded from authoritative account details ap
 
 ## Account and credential storage
 
-Sunset  uses a Bluesky **app password**, which can be revoked independently from Bluesky settings.
+Sunset uses an **app password** from your provider, which can be revoked independently in that provider's settings.
 
-- **App passwords** are stored in the macOS Keychain under the service `Sunset Saved Accounts`, keyed by the lowercase Bluesky handle.
-- **The active session** is stored in the macOS Keychain under the service `Sunset Session`, account `current`.
+- **App passwords** are stored in the macOS Keychain under the service `Sunset Saved Accounts`, keyed by the lowercase handle.
+- **The active session** is stored in the macOS Keychain under the service `Sunset Session`, account `current`. The session string also carries the PDS origin so later launches reconnect to the same provider.
 - Keychain items use `kSecAttrAccessibleWhenUnlockedThisDeviceOnly`, so they are readable only while this Mac is unlocked and are not copied to other devices.
-- Remembered account metadata is stored locally at `~/Library/Application Support/Sunset/saved-accounts.json` with `0600` permissions. It contains the handle, display name, DID, avatar URL, and last-used date, but no password or session string.
+- Remembered account metadata is stored locally at `~/Library/Application Support/Sunset/saved-accounts.json` with `0600` permissions. It contains the handle, display name, DID, avatar URL, home PDS, and last-used date, but no password or session string.
 - Translation API keys are also stored in the macOS Keychain.
 
 Saved accounts can sign in again with one click from the sign-in window. **Log out** clears only the active session; saved accounts remain until you remove them with the trash button, which also removes their app-password Keychain item.
 
 For direct messages, create an app password with **Direct Message** access enabled. An app password without DM access can still use the rest of the client but cannot send or read DMs.
+
+### Other ATProto providers
+
+By default Sunset detects your PDS from your handle's DID document, so most handles need no extra setup. If detection fails or your provider needs an explicit server, enter it in the optional **Service** field on the sign-in window (for example, `https://bsky.social`).
+
+The signed-in PDS is saved with the account and inside the session string, so relaunching and one-click sign-in both reconnect to the same provider. Direct messages use a chat service advertised by the account or provider when one exists, and fall back to Bluesky's hosted chat service otherwise; some providers may not support DMs at all. Shinigami Eyes labels remain tied to Bluesky handles.
 
 ## Local data and privacy
 

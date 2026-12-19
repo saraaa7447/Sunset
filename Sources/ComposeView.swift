@@ -236,7 +236,7 @@ final class ComposeController: ObservableObject {
 
     var quoteURL: String? {
         quote.map {
-            SkeetLinkSettings.link(for: $0, domain: SkeetLinkSettings.defaultDomain)
+            SkeetLinkSettings.link(for: $0, domain: model.skeetLinkDomain)
         } ?? draftQuoteURL
     }
 

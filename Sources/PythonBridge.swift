@@ -28,9 +28,9 @@ enum BridgeError: LocalizedError {
             return detail
         case .timedOut(let method):
             if method == "create_skeet" {
-                return "Bluesky did not respond in time. Check your profile before trying again; the Skeet may have been accepted."
+                return "The ATProto service did not respond in time. Check your profile before trying again; the Skeet may have been accepted."
             }
-            return "Bluesky did not respond in time. Try again."
+            return "The ATProto service did not respond in time. Try again."
         case .missingScript:
             return "bridge.py was not found in the app bundle."
         case .missingPython:

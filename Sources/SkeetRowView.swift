@@ -545,7 +545,7 @@ private struct SkeetShareMenu: View {
                 windows.openDirectMessage(
                     prefilledText: SkeetLinkSettings.link(
                         for: skeet,
-                        domain: SkeetLinkSettings.defaultDomain
+                        domain: model.skeetLinkDomain
                     )
                 )
             } label: {
