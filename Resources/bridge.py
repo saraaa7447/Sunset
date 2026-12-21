@@ -44,12 +44,34 @@ except ImportError as exc:  # pragma: no cover - setup script installs this
     )
     raise exc
 
+try:
+    from atproto_oauth import AsyncOAuthClient, JsonFileStore
+    from atproto_oauth.loopback import LoopbackCallbackServer
+
+    OAUTH_AVAILABLE = True
+except ImportError:  # pragma: no cover - older SDK bundles have no OAuth support
+    AsyncOAuthClient = None  # type: ignore[assignment]
+    JsonFileStore = None  # type: ignore[assignment]
+    LoopbackCallbackServer = None  # type: ignore[assignment]
+    OAUTH_AVAILABLE = False
+
 
 APP_NAME = "Sunset"
 SESSION_DIR = Path.home() / "Library" / "Application Support" / APP_NAME
 SESSION_FILE = SESSION_DIR / "session.json"
 LEGACY_SESSION_FILE = SESSION_DIR / "cookies.json"
 LOCAL_BOOKMARKS_FILE = SESSION_DIR / "local_bookmarks.json"
+# OAuth tokens and DPoP keys are owned by atproto_oauth's session store. Sunset
+# only keeps the DID/handle of the account that last used browser sign-in.
+OAUTH_SESSION_FILE = SESSION_DIR / "oauth-sessions.json"
+OAUTH_ACCOUNT_FILE = SESSION_DIR / "oauth-account.json"
+OAUTH_WAIT_SECONDS = 300.0
+# "atproto" alone does not grant repo writes or chat on current providers.
+# Ask for the legacy transition scopes as well so browser sign-in can post,
+# like, follow, and message. Providers that reject them fall back to atproto.
+OAUTH_SCOPES = "atproto transition:generic transition:chat.bsky"
+OAUTH_BASIC_SCOPE = "atproto"
+OAUTH_SCOPE_VERSION = 2
 
 SKYLENS_BASE = "https://skylens.redflag.ps"
 PLC_BASE = "https://plc.directory"
@@ -80,6 +102,9 @@ _VERBOSE = "--verbose" in sys.argv[1:] or os.getenv("SUNSET_BRIDGE_VERBOSE") == 
 # How long a single method may run before the bridge reports a friendly timeout.
 DEFAULT_METHOD_TIMEOUT = 30.0
 METHOD_TIMEOUTS: dict[str, float] = {
+    "oauth_login": OAUTH_WAIT_SECONDS + 60.0,
+    "oauth_restore": 60.0,
+    "oauth_clear": 30.0,
     "login_with_token": 45.0,
     "create_skeet": 60.0,
     "dm_conversations": 45.0,
@@ -298,6 +323,15 @@ def is_method_not_found(error: BaseException) -> bool:
     )
 
 
+def is_oauth_scope_error(error: BaseException) -> bool:
+    """Whether a provider rejected an OAuth scope request during authorize()."""
+    text = safe_error_text(error).lower()
+    return "invalid_scope" in text or (
+        "scope" in text
+        and any(word in text for word in ("unsupported", "not supported", "unknown", "not registered"))
+    )
+
+
 def friendly_error(error: BaseException) -> str:
     """Turn SDK exceptions into short, actionable AppKit-friendly messages."""
     name = type(error).__name__
@@ -308,6 +342,10 @@ def friendly_error(error: BaseException) -> str:
         return "This Bluesky service doesn’t support that feature."
     if "authfactor" in lowered or "two-factor" in lowered or "2fa" in lowered:
         return "This account requires two-factor authentication. Sign in with an app password instead."
+    if "oauth" in lowered and ("not supported" in lowered or "unsupported" in lowered):
+        return "This provider doesn’t support browser sign-in. Use an app password instead."
+    if "authorization was not completed" in lowered or "authorization request expired" in lowered:
+        return "Browser sign-in wasn’t completed in time. Try again."
     if "app password" in lowered and ("direct message" in lowered or "dm" in lowered or "permission" in lowered):
         return "This app password needs Direct Message access enabled in Bluesky settings."
     if "app password" in lowered and ("invalid" in lowered or "expired" in lowered or "revoked" in lowered):
@@ -316,8 +354,15 @@ def friendly_error(error: BaseException) -> str:
         return "Bluesky is rate limiting requests. Wait a moment and try again."
     if "timed out" in lowered or "timeout" in lowered or "invokeTimeout" in name:
         return "Bluesky didn’t respond in time. Try again."
+    if (
+        "insufficient_scope" in lowered
+        or "insufficient scope" in lowered
+        or "missing required scope" in lowered
+        or name == "ScopeMissingError"
+    ):
+        return "Your browser sign-in doesn’t allow this action. Sign in again to grant access."
     if "expired" in lowered or "unauthorized" in lowered or name in {"UnauthorizedError", "LoginRequiredError"}:
-        return "Your Bluesky session expired. Sign in again with your handle and app password."
+        return "Your session has expired. Sign in again."
     if "network" in lowered or name == "NetworkError":
         return "Couldn’t reach Bluesky. Check your internet connection and try again."
     if "poll" in lowered:
@@ -437,6 +482,50 @@ def session_string_from(value: Any) -> str | None:
             if isinstance(candidate, str) and candidate.strip():
                 return candidate.strip()
     return None
+
+
+def oauth_account_info() -> dict[str, Any] | None:
+    """Return the DID/handle of the account last signed in via OAuth."""
+    payload = read_json_file(OAUTH_ACCOUNT_FILE)
+    if not isinstance(payload, dict):
+        return None
+    did = str(payload.get("did") or "").strip()
+    if not did.startswith("did:"):
+        return None
+    try:
+        scope_version = int(payload.get("scope_version") or 1)
+    except (TypeError, ValueError):
+        scope_version = 1
+    return {
+        "did": did,
+        "handle": str(payload.get("handle") or "").strip().lstrip("@"),
+        "service": str(payload.get("service") or "").strip(),
+        "scope_version": scope_version,
+    }
+
+
+def save_oauth_account(
+    did: str,
+    handle: str = "",
+    service: str = "",
+    scope_version: int = OAUTH_SCOPE_VERSION,
+) -> None:
+    write_private_json(
+        OAUTH_ACCOUNT_FILE,
+        {
+            "did": did,
+            "handle": handle.lstrip("@"),
+            "service": service,
+            "scope_version": scope_version,
+        },
+    )
+
+
+def clear_oauth_account() -> None:
+    try:
+        OAUTH_ACCOUNT_FILE.unlink()
+    except OSError:
+        pass
 
 
 def normalize_service_url(value: Any) -> str | None:
@@ -2073,6 +2162,155 @@ class Bridge:
         self._buffered_session: str | None = None
         self.service: str | None = None
         self.chat_service_override: str | None = None
+        self.oauth_client: Any = None
+        self.oauth_session: Any = None
+        self.auth_mode: str = "app_password"
+
+    @staticmethod
+    def _emit_event(name: str, **payload: Any) -> None:
+        """Send an unsolicited line to Swift, outside the request/response flow."""
+        message = {"event": name, **payload}
+        print(json.dumps(message, ensure_ascii=False, separators=(",", ":")), flush=True)
+
+    def _oauth_client(self) -> Any:
+        if self.oauth_client is None:
+            if not OAUTH_AVAILABLE:
+                raise RuntimeError("Browser sign-in isn't available in this build. Use an app password instead.")
+            ensure_session_dir()
+            # Loopback native client: no registration needed, tokens and DPoP
+            # keys live in a private JSON file so they survive an app restart.
+            self.oauth_client = AsyncOAuthClient.loopback(
+                scope=OAUTH_SCOPES,
+                session_store=JsonFileStore(OAUTH_SESSION_FILE),
+                timeout=15.0,
+            )
+        return self.oauth_client
+
+    async def _adopt_oauth_session(self, session: Any, handle_hint: str = "") -> dict[str, Any]:
+        """Attach a restored/created OAuth session to a fresh XRPC client."""
+        api = AsyncClient()
+        await api.login_oauth(session)
+        self.client = api
+        self.chat_client = None
+        self.session_string = None
+        self._buffered_session = None
+        self.oauth_session = session
+        self.auth_mode = "oauth"
+        self.service = str(session.pds_endpoint or DEFAULT_SERVICE_URL)
+        self.chat_service_override = None
+
+        user: dict[str, Any] | None = None
+        try:
+            user = await self.my_profile()
+        except Exception as exc:
+            log_event("oauth profile", safe_error_text(exc))
+        if user is None:
+            user = serialize_user(
+                {"did": session.did, "handle": handle_hint.lstrip("@")},
+                session.did,
+            )
+        return user
+
+    async def oauth_login(self, params: dict[str, Any]) -> dict[str, Any]:
+        """Start ATProto OAuth, open the browser, and finish the code exchange."""
+        handle = str(
+            params.get("handle")
+            or params.get("identifier")
+            or params.get("login")
+            or ""
+        ).strip().lstrip("@")
+        if not handle:
+            raise RuntimeError("Enter your ATProto handle.")
+
+        # With an explicit service, bind the authorization to that PDS instead
+        # of letting the resolver pick one from the handle.
+        service_hint = normalize_service_url(
+            params.get("service") or params.get("pds") or params.get("server")
+        )
+        identifier = service_hint or handle
+        client = self._oauth_client()
+
+        with LoopbackCallbackServer(client.client_metadata["redirect_uris"]) as server:
+            try:
+                url = await client.authorize(identifier, redirect_uri=server.redirect_uri)
+            except Exception as exc:
+                if not is_oauth_scope_error(exc):
+                    raise
+                # Some providers only support the basic scope. A loopback
+                # client can request a subset of its registered scopes, so
+                # retry without the transition scopes in that case.
+                log_event("oauth scope fallback", safe_error_text(exc))
+                url = await client.authorize(
+                    identifier,
+                    redirect_uri=server.redirect_uri,
+                    scope=OAUTH_BASIC_SCOPE,
+                )
+            # Swift opens this in the user's browser while we wait for redirect.
+            self._emit_event("oauth_url", url=url)
+            log_event("oauth authorize", url)
+            callback_params = await asyncio.to_thread(server.wait, OAUTH_WAIT_SECONDS)
+            result = await client.callback(callback_params)
+
+        session = result.session
+        user = await self._adopt_oauth_session(session, handle)
+        save_oauth_account(
+            session.did,
+            str(user.get("handle") or handle),
+            self.service or "",
+        )
+        return {
+            "ok": True,
+            "oauth": True,
+            "user": user,
+            "did": session.did,
+            "handle": str(user.get("handle") or handle),
+            "service": self.service or DEFAULT_SERVICE_URL,
+        }
+
+    async def oauth_restore(self, params: dict[str, Any]) -> dict[str, Any]:
+        """Restore the last browser-sign-in session, refreshing its tokens."""
+        info = oauth_account_info()
+        if info is None:
+            raise RuntimeError("No browser sign-in session is saved.")
+        if info["scope_version"] < OAUTH_SCOPE_VERSION:
+            # Earlier browser sessions only granted the basic scope, which
+            # current providers do not accept for writes. Re-authorize once so
+            # Sunset gets the post/chat permissions it needs.
+            raise RuntimeError("Browser sign-in needs updated permissions. Sign in again in the browser.")
+        did = str(params.get("did") or info["did"])
+        session = await self._oauth_client().restore(did)
+        user = await self._adopt_oauth_session(
+            session, str(params.get("handle") or info["handle"])
+        )
+        # Restore can switch accounts from the saved-account picker, so keep
+        # the launch account marker in sync with the session we just adopted.
+        save_oauth_account(
+            session.did,
+            str(user.get("handle") or params.get("handle") or info["handle"]),
+            self.service or "",
+        )
+        return {
+            "ok": True,
+            "oauth": True,
+            "user": user,
+            "did": session.did,
+            "handle": str(user.get("handle") or info["handle"]),
+            "service": self.service or DEFAULT_SERVICE_URL,
+        }
+
+    async def oauth_clear(self, params: dict[str, Any]) -> dict[str, Any]:
+        """Revoke the browser session and forget it locally."""
+        info = oauth_account_info()
+        if info and self.oauth_client is not None:
+            try:
+                await self.oauth_client.revoke(info["did"])
+            except Exception as exc:
+                log_event("oauth revoke", safe_error_text(exc))
+        clear_oauth_account()
+        self.oauth_client = None
+        self.oauth_session = None
+        self.auth_mode = "app_password"
+        return {"ok": True}
 
     def _new_client(self, service: str | None = None) -> AsyncClient:
         # An explicit service (PDS) lets non-Bluesky ATProto accounts sign in.
@@ -2095,6 +2333,12 @@ class Bridge:
 
     async def ensure_client(self) -> AsyncClient:
         if self.client is not None:
+            return self.client
+        if self.auth_mode == "oauth" and self.oauth_session is not None:
+            # A failed request may have reset the XRPC client; the OAuth
+            # session itself is still valid and can be reattached.
+            await self._adopt_oauth_session(self.oauth_session, "")
+            assert self.client is not None
             return self.client
         if not self.session_string:
             old = read_json_file(SESSION_FILE) or read_json_file(LEGACY_SESSION_FILE)
@@ -2275,6 +2519,9 @@ class Bridge:
 
         self.client = client
         self.service = service
+        self.auth_mode = "app_password"
+        self.oauth_session = None
+        clear_oauth_account()
         # Resolve the chat proxy on first DM use so sign-in stays fast.
         self.chat_client = None
         self.chat_service_override = normalize_chat_did(
@@ -2307,6 +2554,9 @@ class Bridge:
         await client.login(session_string=session_string)
         self.client = client
         self.service = service
+        self.auth_mode = "app_password"
+        self.oauth_session = None
+        clear_oauth_account()
         self.chat_client = None
         self.chat_service_override = normalize_chat_did(chat_service_param)
         self.session_string = session_string
@@ -4440,6 +4690,9 @@ class Bridge:
 
 METHODS: dict[str, Callable[[Bridge, dict[str, Any]], Awaitable[dict[str, Any]]]] = {
     "ping": Bridge.ping,
+    "oauth_login": Bridge.oauth_login,
+    "oauth_restore": Bridge.oauth_restore,
+    "oauth_clear": Bridge.oauth_clear,
     "login_with_token": Bridge.login_with_token,
     "set_cookies": Bridge.set_cookies,
     "load_cookies": Bridge.load_cookies,

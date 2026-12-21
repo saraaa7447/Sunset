@@ -17,6 +17,7 @@ struct LoginView: View {
 
     @EnvironmentObject private var model: AppModel
     @EnvironmentObject private var live: LiveDataController
+    @EnvironmentObject private var windows: WindowCoordinator
     @ObservedObject private var savedAccounts = SavedAccountsStore.shared
 
     @State private var handle = ""
@@ -43,13 +44,22 @@ struct LoginView: View {
                         secure: false
                     )
 
-                    credentialField(
-                        title: "App password",
-                        prompt: "xxxx-xxxx-xxxx-xxxx",
-                        text: $appPassword,
-                        field: .appPassword,
-                        secure: true
-                    )
+                    VStack(alignment: .leading, spacing: 5) {
+                        credentialField(
+                            title: "App password (optional)",
+                            prompt: "xxxx-xxxx-xxxx-xxxx",
+                            text: $appPassword,
+                            field: .appPassword,
+                            secure: true
+                        )
+                        Text("Leave empty to sign in through your provider’s browser.")
+                            .font(Theme.inter(10))
+                            .foregroundColor(Theme.textSecondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .onChange(of: appPassword) { _, _ in
+                        live.prepareLoginRetry()
+                    }
 
                     VStack(alignment: .leading, spacing: 5) {
                         credentialField(
@@ -84,7 +94,7 @@ struct LoginView: View {
                                 .controlSize(.small)
                                 .tint(.white)
                         }
-                        Text(live.isLoggingIn ? "Signing in…" : "Sign in")
+                        Text(buttonTitle)
                             .font(Theme.inter(14, weight: .bold))
                     }
                     .foregroundColor(Theme.accentForeground)
@@ -103,7 +113,9 @@ struct LoginView: View {
                 if live.loginError != nil, !live.isLoggingIn {
                     Button("Retry") {
                         live.prepareLoginRetry()
-                        focusedField = appPassword.isEmpty ? .appPassword : .handle
+                        focusedField = trimmedHandle.isEmpty
+                            ? .handle
+                            : (usesAppPassword ? .appPassword : nil)
                     }
                     .buttonStyle(.plain)
                     .font(Theme.inter(12, weight: .semibold))
@@ -254,6 +266,7 @@ struct LoginView: View {
             .disableAutocorrection(true)
             .foregroundColor(Theme.textPrimary)
             .focused($focusedField, equals: field)
+            .disabled(live.isLoggingIn)
             .onSubmit {
                 if field == .handle {
                     focusedField = .appPassword
@@ -279,16 +292,38 @@ struct LoginView: View {
         }
     }
 
+    private var trimmedHandle: String {
+        handle.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private var trimmedAppPassword: String {
+        appPassword.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// An empty app password means browser sign-in; anything else uses it.
+    private var usesAppPassword: Bool {
+        !trimmedAppPassword.isEmpty
+    }
+
+    private var buttonTitle: String {
+        if usesAppPassword {
+            return live.isLoggingIn ? "Signing in…" : "Sign in"
+        }
+        return live.isLoggingIn ? "Waiting for browser…" : "Continue in browser"
+    }
+
     private var canSubmit: Bool {
-        !handle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            && !appPassword.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            && !live.isLoggingIn
+        !trimmedHandle.isEmpty && !live.isLoggingIn
     }
 
     private func signIn() {
         guard canSubmit else { return }
         Task { @MainActor in
-            await live.login(handle: handle, appPassword: appPassword, service: service)
+            if usesAppPassword {
+                await live.login(handle: trimmedHandle, appPassword: trimmedAppPassword, service: service)
+            } else {
+                await live.loginWithOAuth(handle: trimmedHandle, service: service)
+            }
             completeSignInIfNeeded()
         }
     }
@@ -303,6 +338,10 @@ struct LoginView: View {
 
     private func completeSignInIfNeeded() {
         guard live.isAuthenticated else { return }
+        // The main window may already have been signed in (for example when
+        // adding another account), so isAuthenticated alone cannot close this
+        // window. Always dismiss it on a successful sign-in.
+        windows.closeLoginWindow()
         model.selectPanel(.home)
         model.updateWindowTitle()
     }
@@ -358,11 +397,12 @@ struct LoginView: View {
 
     private func serviceLabel(for account: SavedAccount) -> String {
         let handleLabel = "@\(account.handle)"
+        let modeLabel = account.authMode == .oauth ? " · Browser" : ""
         guard let raw = account.service, !raw.isEmpty,
               let url = URL(string: raw.contains("://") ? raw : "https://\(raw)"),
               let host = url.host, !host.isEmpty else {
-            return handleLabel
+            return handleLabel + modeLabel
         }
-        return "\(handleLabel) · \(host)"
+        return "\(handleLabel) · \(host)\(modeLabel)"
     }
 }

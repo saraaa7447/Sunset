@@ -1,8 +1,16 @@
 import Foundation
 import Security
 
-/// A remembered ATProto account. The app password lives in the macOS Keychain
-/// and this file keeps only the handle, profile metadata, and home PDS.
+/// How an account authenticates. Browser sign-in keeps tokens in the OAuth
+/// session store; app-password sign-in keeps a session string in the Keychain.
+enum AuthMode: String, Codable {
+    case appPassword
+    case oauth
+}
+
+/// A remembered ATProto account. For app-password accounts the password lives
+/// in the macOS Keychain; this file keeps only handle, profile metadata, home
+/// PDS, and the chosen sign-in method.
 struct SavedAccount: Codable, Identifiable, Hashable {
     let handle: String
     var name: String
@@ -13,11 +21,12 @@ struct SavedAccount: Codable, Identifiable, Hashable {
     /// Origin of the account's PDS (e.g. https://example.com). Nil for
     /// accounts saved before multi-provider support; treated as bsky.social.
     var service: String?
+    var authMode: AuthMode
 
     var id: String { handle.normalizedBlueskyHandle }
 
     private enum CodingKeys: String, CodingKey {
-        case handle, name, did, avatarURL, hasAppPassword, lastUsedAt, service
+        case handle, name, did, avatarURL, hasAppPassword, lastUsedAt, service, authMode
     }
 
     init(
@@ -27,7 +36,8 @@ struct SavedAccount: Codable, Identifiable, Hashable {
         avatarURL: URL?,
         hasAppPassword: Bool,
         lastUsedAt: Date,
-        service: String? = nil
+        service: String? = nil,
+        authMode: AuthMode = .appPassword
     ) {
         self.handle = handle
         self.name = name
@@ -36,6 +46,7 @@ struct SavedAccount: Codable, Identifiable, Hashable {
         self.hasAppPassword = hasAppPassword
         self.lastUsedAt = lastUsedAt
         self.service = service
+        self.authMode = authMode
     }
 
     init(from decoder: Decoder) throws {
@@ -47,6 +58,7 @@ struct SavedAccount: Codable, Identifiable, Hashable {
         hasAppPassword = try values.decode(Bool.self, forKey: .hasAppPassword)
         lastUsedAt = try values.decode(Date.self, forKey: .lastUsedAt)
         service = try values.decodeIfPresent(String.self, forKey: .service)
+        authMode = try values.decodeIfPresent(AuthMode.self, forKey: .authMode) ?? .appPassword
     }
 }
 
@@ -97,7 +109,8 @@ final class SavedAccountsStore: ObservableObject {
         did: String?,
         avatarURL: URL?,
         appPassword: String,
-        service: String? = nil
+        service: String? = nil,
+        authMode: AuthMode = .appPassword
     ) -> Bool {
         let key = handle.normalizedBlueskyHandle
         let password = appPassword.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -110,9 +123,10 @@ final class SavedAccountsStore: ObservableObject {
                 : name.trimmingCharacters(in: .whitespacesAndNewlines),
             did: did,
             avatarURL: avatarURL,
-            hasAppPassword: didSavePassword,
+            hasAppPassword: authMode == .appPassword && didSavePassword,
             lastUsedAt: Date(),
-            service: service
+            service: service,
+            authMode: authMode
         )
         upsert(account)
         return didSavePassword
@@ -123,7 +137,8 @@ final class SavedAccountsStore: ObservableObject {
         name: String? = nil,
         did: String? = nil,
         avatarURL: URL? = nil,
-        service: String? = nil
+        service: String? = nil,
+        authMode: AuthMode? = nil
     ) {
         let key = handle.normalizedBlueskyHandle
         guard var account = account(for: key) else { return }
@@ -139,6 +154,9 @@ final class SavedAccountsStore: ObservableObject {
         }
         if let service, !service.isEmpty {
             account.service = service
+        }
+        if let authMode {
+            account.authMode = authMode
         }
         account.lastUsedAt = Date()
         upsert(account)

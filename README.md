@@ -2,7 +2,7 @@
 
 # Sunset
 
-Sunset is a native macOS client for ATProto, built with SwiftUI and AppKit. It signs in with a handle and app password and talks to the account's PDS through the official `atproto` Python SDK, so timelines, profiles, notifications, messages, lists, and moderation actions use live data. Any ATProto provider can be used, with the service discovered from the handle or entered at sign-in.
+Sunset is a native macOS client for ATProto, built with SwiftUI and AppKit. It signs in either with an app password or through your provider's browser sign-in (OAuth), then talks to the account's PDS through the official `atproto` Python SDK, so timelines, profiles, notifications, messages, lists, and moderation actions use live data. Any ATProto provider can be used, with the service discovered from the handle or entered at sign-in.
 
 The goal is a Mac-first Bluesky client - multi-window architecture, native menus and keyboard shortcuts, drag and drop, Keychain storage, system notifications, and most importantly... no Chromium/Electron RAM-heavy web applications!
 
@@ -102,23 +102,22 @@ Local **Blocked by** observations recorded from authoritative account details ap
 
 ## Account and credential storage
 
-Sunset uses an **app password** from your provider, which can be revoked independently in that provider's settings.
+Sunset supports two sign-in methods from the same window. Leave the app password empty for browser sign-in, or enter one to sign in with that app password:
 
-- **App passwords** are stored in the macOS Keychain under the service `Sunset Saved Accounts`, keyed by the lowercase handle.
-- **The active session** is stored in the macOS Keychain under the service `Sunset Session`, account `current`. The session string also carries the PDS origin so later launches reconnect to the same provider.
-- Keychain items use `kSecAttrAccessibleWhenUnlockedThisDeviceOnly`, so they are readable only while this Mac is unlocked and are not copied to other devices.
-- Remembered account metadata is stored locally at `~/Library/Application Support/Sunset/saved-accounts.json` with `0600` permissions. It contains the handle, display name, DID, avatar URL, home PDS, and last-used date, but no password or session string.
-- Translation API keys are also stored in the macOS Keychain.
+- **Browser (OAuth)** — recommended. Sunset opens your provider's own sign-in page in the browser and receives a callback on a local loopback port. Your account password is never entered in Sunset, and no app password is needed. Sunset asks for posting and messaging permissions as well as basic account access; providers that don't offer those scopes can still use app passwords. Access tokens and the DPoP key are stored in `~/Library/Application Support/Sunset/oauth-sessions.json` with `0600` permissions; only the account DID, handle, service, and permissions version are kept in `oauth-account.json` so the session can be restored on launch.
+- **App password** — fill in the optional **App password** field with a password from your provider, which can be revoked independently in that provider's settings. The button changes from **Continue in browser** to **Sign in** as soon as the field has text. The password is stored in the macOS Keychain under the service `Sunset Saved Accounts`, keyed by the lowercase handle, and the active session string is stored under `Sunset Session`, account `current`. The session string also carries the PDS origin so later launches reconnect to the same provider.
 
-Saved accounts can sign in again with one click from the sign-in window. **Log out** clears only the active session; saved accounts remain until you remove them with the trash button, which also removes their app-password Keychain item.
+Keychain items use `kSecAttrAccessibleWhenUnlockedThisDeviceOnly`, so they are readable only while this Mac is unlocked and are not copied to other devices. Remembered account metadata is stored locally at `~/Library/Application Support/Sunset/saved-accounts.json` with `0600` permissions. It contains the handle, display name, DID, avatar URL, home PDS, sign-in method, and last-used date, but no password or token. Translation API keys are also stored in the macOS Keychain.
 
-For direct messages, create an app password with **Direct Message** access enabled. An app password without DM access can still use the rest of the client but cannot send or read DMs.
+Saved accounts can sign in again with one click from the sign-in window. Browser accounts are restored silently when possible; if their tokens are gone, Sunset opens the browser again. **Log out** clears the active session and revokes browser sessions; saved accounts remain until you remove them with the trash button, which also removes their app-password Keychain item.
+
+For direct messages with an app password, create one with **Direct Message** access enabled. An app password without DM access can still use the rest of the client but cannot send or read DMs.
 
 ### Other ATProto providers
 
 By default Sunset detects your PDS from your handle's DID document, so most handles need no extra setup. If detection fails or your provider needs an explicit server, enter it in the optional **Service** field on the sign-in window (for example, `https://bsky.social`).
 
-The signed-in PDS is saved with the account and inside the session string, so relaunching and one-click sign-in both reconnect to the same provider. Direct messages use a chat service advertised by the account or provider when one exists, and fall back to Bluesky's hosted chat service otherwise; some providers may not support DMs at all. Shinigami Eyes labels remain tied to Bluesky handles.
+The signed-in PDS is saved with the account and in the active session (session string or OAuth token audience), so relaunching and one-click sign-in both reconnect to the same provider. Direct messages use a chat service advertised by the account or provider when one exists, and fall back to Bluesky's hosted chat service otherwise; some providers may not support DMs at all. Shinigami Eyes labels remain tied to Bluesky handles.
 
 ## Local data and privacy
 

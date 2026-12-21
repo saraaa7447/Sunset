@@ -53,6 +53,10 @@ final class PythonBridge: @unchecked Sendable {
     private let lock = NSLock()
     private let writeQueue = DispatchQueue(label: "Sunset.PythonBridge.write")
 
+    /// Unsolicited lines from the bridge (currently the OAuth authorization
+    /// URL) arrive here instead of matching a pending request.
+    var onEvent: ((String, [String: Any]) -> Void)?
+
     var isRunning: Bool {
         process?.isRunning ?? false
     }
@@ -227,10 +231,16 @@ final class PythonBridge: @unchecked Sendable {
     }
 
     private func handle(line: Data) {
-        guard let object = try? JSONSerialization.jsonObject(with: line) as? [String: Any],
-              let id = object["id"] as? Int else {
+        guard let object = try? JSONSerialization.jsonObject(with: line) as? [String: Any] else {
             return
         }
+
+        if let event = object["event"] as? String {
+            onEvent?(event, object)
+            return
+        }
+
+        guard let id = object["id"] as? Int else { return }
 
         lock.lock()
         let continuation = pending.removeValue(forKey: id)

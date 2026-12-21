@@ -5,6 +5,7 @@ struct AccountSwitcherView: View {
     @EnvironmentObject private var model: AppModel
     @EnvironmentObject private var live: LiveDataController
     @EnvironmentObject private var windows: WindowCoordinator
+    @ObservedObject private var savedAccounts = SavedAccountsStore.shared
 
     let onClose: () -> Void
 
@@ -17,8 +18,16 @@ struct AccountSwitcherView: View {
                 .padding(.top, 10)
                 .padding(.bottom, 6)
 
-            ForEach(store.accounts) { account in
-                accountRow(account)
+            if savedAccounts.accounts.isEmpty {
+                Text("No saved accounts yet.")
+                    .font(Theme.inter(11))
+                    .foregroundColor(Theme.textSecondary)
+                    .padding(.horizontal, 10)
+                    .padding(.bottom, 6)
+            } else {
+                ForEach(savedAccounts.accounts) { account in
+                    accountRow(account)
+                }
             }
 
             Divider()
@@ -31,36 +40,39 @@ struct AccountSwitcherView: View {
         }
         .padding(8)
         .frame(width: 300)
+        .onAppear {
+            savedAccounts.hydrateAvatarsFromArchive()
+        }
     }
 
-    private func accountRow(_ account: Account) -> some View {
-        let isCurrent = account.id == store.currentAccount.id
+    private func isCurrent(_ account: SavedAccount) -> Bool {
+        account.handle.normalizedBlueskyHandle
+            == store.currentAccount.handle.normalizedBlueskyHandle
+    }
+
+    private func accountRow(_ account: SavedAccount) -> some View {
+        let current = isCurrent(account)
 
         return HStack(spacing: 10) {
             Button {
-                guard !isCurrent else { return }
-                store.selectAccount(account)
-                model.showToast("Switched to @\(account.handle)")
+                guard !current, !live.isLoggingIn else { return }
                 onClose()
+                Task { @MainActor in
+                    await live.login(savedAccount: account)
+                    guard live.isAuthenticated else { return }
+                    model.showToast("Switched to @\(account.handle)")
+                }
             } label: {
                 HStack(spacing: 10) {
-                    AvatarView(account: account, size: 36)
+                    savedAvatar(for: account)
 
                     VStack(alignment: .leading, spacing: 1) {
-                        HStack(spacing: 4) {
-                            Text(account.name)
-                                .font(Theme.inter(13, weight: .bold))
-                                .shinigamiEyesNameColor(for: account.handle)
-                                .lineLimit(1)
+                        Text(account.name)
+                            .font(Theme.inter(13, weight: .bold))
+                            .foregroundColor(Theme.textPrimary)
+                            .lineLimit(1)
 
-                            if account.isVerified {
-                                Image(systemName: "checkmark.seal.fill")
-                                    .font(.system(size: 11))
-                                    .foregroundColor(Theme.accent)
-                            }
-                        }
-
-                        Text("@\(account.handle)")
+                        Text(subtitle(for: account))
                             .font(Theme.inter(11))
                             .foregroundColor(Theme.textSecondary)
                             .lineLimit(1)
@@ -71,33 +83,34 @@ struct AccountSwitcherView: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .disabled(current || live.isLoggingIn)
 
-            Button("Log out") {
-                logout(account)
-            }
-            .controlSize(.small)
-
-            if isCurrent {
+            if current {
                 Image(systemName: "checkmark.circle.fill")
                     .font(.system(size: 15, weight: .semibold))
                     .foregroundColor(Theme.accent)
+
+                Button("Log out") {
+                    onClose()
+                    Task { @MainActor in
+                        await live.logout()
+                    }
+                }
+                .controlSize(.small)
+                .disabled(live.isLoggingIn)
             }
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 7)
         .background(
             RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .fill(isCurrent ? Theme.accent.opacity(0.12) : Color.clear)
+                .fill(current ? Theme.accent.opacity(0.12) : Color.clear)
         )
     }
 
-    private func logout(_ account: Account) {
-        if account.id == store.currentAccount.id {
-            onClose()
-            live.logout()
-        } else {
-            model.showToast("Only the active account can be logged out")
-        }
+    private func subtitle(for account: SavedAccount) -> String {
+        let handle = "@\(account.handle)"
+        return account.authMode == .oauth ? "\(handle) · Browser" : handle
     }
 
     private func actionRow(
@@ -120,5 +133,37 @@ struct AccountSwitcherView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+    }
+
+    @ViewBuilder
+    private func savedAvatar(for account: SavedAccount) -> some View {
+        Group {
+            if let url = account.avatarURL {
+                CachedAsyncImage(url: url) { phase in
+                    if let image = phase.image {
+                        image
+                            .resizable()
+                            .scaledToFill()
+                    } else {
+                        initialsAvatar(for: account)
+                    }
+                }
+            } else {
+                initialsAvatar(for: account)
+            }
+        }
+        .frame(width: 36, height: 36)
+        .clipShape(Circle())
+    }
+
+    private func initialsAvatar(for account: SavedAccount) -> some View {
+        ZStack {
+            Circle()
+                .fill(Theme.accent.opacity(0.18))
+
+            Text(Account.initials(for: account.name))
+                .font(.system(size: 13, weight: .bold))
+                .foregroundColor(Theme.accent)
+        }
     }
 }

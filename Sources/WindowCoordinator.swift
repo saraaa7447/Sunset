@@ -791,7 +791,8 @@ final class WindowCoordinator: NSObject, ObservableObject, NSWindowDelegate {
         }
 
         let accountCount = SavedAccountsStore.shared.accounts.count
-        let preferredHeight = min(900, 620 + CGFloat(max(0, accountCount - 1)) * 52)
+        let minHeight: CGFloat = 624
+        let preferredHeight = min(900, 644 + CGFloat(max(0, accountCount - 1)) * 52)
 
         let view = ThemeRefresh {
             LoginView { [weak self] contentHeight in
@@ -799,7 +800,7 @@ final class WindowCoordinator: NSObject, ObservableObject, NSWindowDelegate {
                     guard contentHeight > 0, let self, let window = self.loginWindow else { return }
                     // LoginView measures its own content, including saved-account
                     // rows, error text, and helper text. Grow the window to fit.
-                    let desired = min(900, max(600, contentHeight + 24))
+                    let desired = min(900, max(minHeight, contentHeight + 24))
                     let current = window.contentView?.frame.height
                         ?? window.contentRect(forFrameRect: window.frame).height
                     guard abs(current - desired) > 2 else { return }
@@ -825,7 +826,7 @@ final class WindowCoordinator: NSObject, ObservableObject, NSWindowDelegate {
         window.backgroundColor = Theme.contentBackgroundNSColor
         window.isMovableByWindowBackground = true
         window.isReleasedWhenClosed = false
-        window.minSize = NSSize(width: 400, height: 580)
+        window.minSize = NSSize(width: 400, height: minHeight)
         window.maxSize = NSSize(width: 400, height: 900)
         window.setContentSize(NSSize(width: 400, height: preferredHeight))
         window.contentView = NSHostingView(rootView: view)

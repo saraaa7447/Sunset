@@ -1,6 +1,6 @@
 # Sunset development notes
 
-Build, architecture, and smoke-test notes for Sunset. The app signs in with a handle and app password and loads live data through a bundled Python helper using `atproto`. The account's PDS is discovered from the handle or supplied in the optional Service field, so any ATProto provider works.
+Build, architecture, and smoke-test notes for Sunset. The app signs in with a handle using either an app password or browser sign-in (OAuth) and loads live data through a bundled Python helper using `atproto`. The account's PDS is discovered from the handle or supplied in the optional Service field, so any ATProto provider works.
 
 ## Requirements
 
@@ -57,15 +57,17 @@ GitHub Actions workflows live in `.github/workflows/`:
 
 ## Signing in
 
-Use an app password from your provider, not the account password. Enable **Direct Message** access on the app password if DMs are needed.
+Leave the **App password** field empty to authorize through your provider's own page (ATProto OAuth with PKCE and DPoP), or fill it in to sign in with an app password from your provider. The sign-in button switches between **Continue in browser** and **Sign in** to show which method will be used. Browser sign-in never sees the account password. For app passwords, enable **Direct Message** access if DMs are needed.
 
-The bridge resolves the handle's DID document and uses its advertised PDS as the SDK `base_url`. The optional Service field on the sign-in window overrides detection (for example `https://bsky.social`); `*.bsky.social` handles skip discovery. `set_cookies` reads `pds_endpoint` back out of the session string on launch, so all XRPC calls keep targeting the original provider. Saved accounts record the PDS origin too.
+The bridge resolves the handle's DID document and uses its advertised PDS as the SDK `base_url` for app-password sign-in. The optional Service field overrides detection (for example `https://bsky.social`); `*.bsky.social` handles skip discovery. `set_cookies` reads `pds_endpoint` back out of the session string on launch. With OAuth, `AsyncOAuthSession.pds_endpoint` (the token audience) drives every cloned XRPC client, so all requests keep targeting the original provider. Saved accounts record the PDS origin and sign-in method too.
 
-Chat proxying is provider-aware as well. On first DM use, `resolve_chat_service_did` checks the session DID document, the account DID document, and `did:web:<pds host>` / `did:web:chat.<pds host>` for a `#bsky_chat` service. When none advertises one, it falls back to `did:web:api.bsky.chat`. `chat_service`/`chat_did` login parameters can override discovery. The resolved DID is sent as `atproto-proxy` through the account's PDS via `client.with_proxy("bsky_chat", did)`.
+OAuth uses `AsyncOAuthClient.loopback()` with the registered redirect `http://127.0.0.1/`. The loopback client registers `atproto transition:generic transition:chat.bsky`: the basic `atproto` scope alone does not grant repo writes or chat, so posting fails with an unauthorized error. If a provider rejects the transition scopes at the pushed-authorization request, the bridge retries `authorize()` with just `atproto`. `Resources/bridge.py` starts a `LoopbackCallbackServer`, calls `authorize()`, emits an `oauth_url` event that Swift opens in the default browser, waits up to five minutes for the redirect, and finishes with `callback()`. Tokens and the DPoP key are persisted by `JsonFileStore` in `~/Library/Application Support/Sunset/oauth-sessions.json`; `oauth-account.json` holds only the DID, handle, service, and a permissions version so `oauth_restore` can refresh and reattach the session on launch. Sessions saved before the scope change are treated as needing one re-authorization. `oauth_clear` revokes and removes everything on logout. Providers without OAuth support can still use the app-password path.
 
-The active session is stored in the macOS Keychain under `Sunset Session` with account `current`. Remembered accounts are stored in `~/Library/Application Support/Sunset/saved-accounts.json` with `0600` permissions. Their app passwords live in the Keychain under `Sunset Saved Accounts`, keyed by lowercase handle.
+Chat proxying is provider-aware as well. On first DM use, `resolve_chat_service_did` checks the session DID document, the account DID document, and `did:web:<pds host>` / `did:web:chat.<pds host>` for a `#bsky_chat` service. When none advertises one, it falls back to `did:web:api.bsky.chat`. `chat_service`/`chat_did` login parameters can override discovery. The resolved DID is sent as `atproto-proxy` through the account's PDS via `client.with_proxy("bsky_chat", did)`. Proxying is best-effort with OAuth sessions: a provider that rejects DPoP-bound proxy headers will need a service-auth token instead.
 
-Older builds stored the session in `session.json`. Sunset migrates it to the Keychain on launch and removes the file after a successful migration. Logging out clears only the active session. Saved accounts remain in the picker until removed.
+For app-password accounts, the active session is stored in the macOS Keychain under `Sunset Session` with account `current`, and passwords live under `Sunset Saved Accounts` keyed by lowercase handle. Browser accounts keep their tokens in `oauth-sessions.json` and do not use the session Keychain. Remembered accounts are stored in `~/Library/Application Support/Sunset/saved-accounts.json` with `0600` permissions, including their sign-in method.
+
+Older builds stored the session in `session.json`. Sunset migrates it to the Keychain on launch and removes the file after a successful migration. Logging out clears the active session (and revokes browser sessions). Saved accounts remain in the picker until removed.
 
 ## Architecture
 
@@ -146,6 +148,12 @@ Run these after `./setup-python.sh` and `./build.sh`.
 ### Sign-in and accounts
 
 - Confirm sign-in appears when no session exists.
+- Leave the app password empty, confirm the button reads **Continue in browser**, sign in on the provider page, and confirm the browser tab shows the completion message, the sign-in window closes, and Home loads.
+- Type an app password and confirm the button changes to **Sign in**; clear it and confirm it changes back.
+- Post a skeet with a browser session and confirm it succeeds (the basic OAuth scope alone cannot write to the repo).
+- Relaunch and confirm the browser session restores without opening the browser again.
+- Add another account from the account picker and confirm the sign-in window closes as soon as it succeeds.
+- Open the sidebar account menu and confirm every saved account appears; switch to one and confirm the timeline reloads as that account.
 - Sign in with a valid app password and confirm Home loads.
 - Sign in with an app password without DM access and confirm DMs show a clear permission error.
 - Enter a wrong password and confirm the error is friendly and no session is saved.
