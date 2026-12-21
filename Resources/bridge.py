@@ -65,6 +65,8 @@ LOCAL_BOOKMARKS_FILE = SESSION_DIR / "local_bookmarks.json"
 # only keeps the DID/handle of the account that last used browser sign-in.
 OAUTH_SESSION_FILE = SESSION_DIR / "oauth-sessions.json"
 OAUTH_ACCOUNT_FILE = SESSION_DIR / "oauth-account.json"
+OAUTH_KEYCHAIN_SERVICE = "Sunset OAuth Sessions"
+OAUTH_KEYCHAIN_ACCOUNT = "oauth-sessions"
 OAUTH_WAIT_SECONDS = 300.0
 # "atproto" alone does not grant repo writes or chat on current providers.
 # Ask for the legacy transition scopes as well so browser sign-in can post,
@@ -458,6 +460,264 @@ def write_private_json(path: Path, payload: Any) -> None:
         os.chmod(path, 0o600)
     except OSError:
         pass
+
+
+# --- macOS Keychain (OAuth session storage) ---------------------------------
+# OAuth session data includes refresh/access tokens and a DPoP private key.
+# Store it in the Keychain instead of a plain JSON file.
+
+import ctypes
+
+
+def _load_keychain_frameworks():
+
+    sec = ctypes.CDLL("/System/Library/Frameworks/Security.framework/Versions/Current/Security")
+    cf = ctypes.CDLL("/System/Library/Frameworks/CoreFoundation.framework/Versions/Current/CoreFoundation")
+
+    cf.CFStringCreateWithCString.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_uint32]
+    cf.CFStringCreateWithCString.restype = ctypes.c_void_p
+    cf.CFDataCreate.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_long]
+    cf.CFDataCreate.restype = ctypes.c_void_p
+    cf.CFDataGetLength.argtypes = [ctypes.c_void_p]
+    cf.CFDataGetLength.restype = ctypes.c_long
+    cf.CFDataGetBytePtr.argtypes = [ctypes.c_void_p]
+    cf.CFDataGetBytePtr.restype = ctypes.c_void_p
+    cf.CFDictionaryCreate.argtypes = [
+        ctypes.c_void_p,
+        ctypes.POINTER(ctypes.c_void_p),
+        ctypes.POINTER(ctypes.c_void_p),
+        ctypes.c_long,
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+    ]
+    cf.CFDictionaryCreate.restype = ctypes.c_void_p
+    cf.CFRelease.argtypes = [ctypes.c_void_p]
+    cf.CFRelease.restype = None
+
+    sec.SecItemCopyMatching.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)]
+    sec.SecItemCopyMatching.restype = ctypes.c_int32
+    sec.SecItemAdd.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+    sec.SecItemAdd.restype = ctypes.c_int32
+    sec.SecItemUpdate.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+    sec.SecItemUpdate.restype = ctypes.c_int32
+    sec.SecItemDelete.argtypes = [ctypes.c_void_p]
+    sec.SecItemDelete.restype = ctypes.c_int32
+    return sec, cf
+
+
+try:
+    _SEC, _CF = _load_keychain_frameworks()
+except Exception:  # pragma: no cover - non-mac or missing frameworks
+    _SEC = _CF = None
+
+_KCF_STRING_ENCODING_UTF8 = 0x08000100
+_ERR_SEC_SUCCESS = 0
+_ERR_SEC_ITEM_NOT_FOUND = -25300
+_ERR_SEC_DUPLICATE_ITEM = -25299
+
+
+def _cfstr(value: str):
+    return _CF.CFStringCreateWithCString(None, value.encode("utf-8"), _KCF_STRING_ENCODING_UTF8)
+
+
+def _cfdata(value: bytes):
+    return _CF.CFDataCreate(None, value, len(value))
+
+
+def _sec_symbol(name: str):
+    return ctypes.c_void_p.in_dll(_SEC, name)
+
+
+def _cf_symbol(name: str):
+    return ctypes.c_void_p.in_dll(_CF, name)
+
+
+def _cfdict(pairs: list[tuple[Any, Any]]):
+    import ctypes
+
+    keys = (ctypes.c_void_p * len(pairs))(*[k for k, _ in pairs])
+    values = (ctypes.c_void_p * len(pairs))(*[v for _, v in pairs])
+    # NULL callbacks are acceptable here: we keep all CF objects alive for the
+    # duration of the Security call, and the framework copies values it stores.
+    return _CF.CFDictionaryCreate(None, keys, values, len(pairs), None, None)
+
+
+def _keychain_get(service: str, account: str) -> str | None:
+    if _SEC is None or _CF is None:
+        return None
+    import ctypes
+
+    service_cf = _cfstr(service)
+    account_cf = _cfstr(account)
+    query = _cfdict(
+        [
+            (_sec_symbol("kSecClass"), _sec_symbol("kSecClassGenericPassword")),
+            (_sec_symbol("kSecAttrService"), service_cf),
+            (_sec_symbol("kSecAttrAccount"), account_cf),
+            (_sec_symbol("kSecReturnData"), _cf_symbol("kCFBooleanTrue")),
+            (_sec_symbol("kSecMatchLimit"), _sec_symbol("kSecMatchLimitOne")),
+        ]
+    )
+    result = ctypes.c_void_p()
+    status = _SEC.SecItemCopyMatching(query, ctypes.byref(result))
+    _CF.CFRelease(query)
+    _CF.CFRelease(service_cf)
+    _CF.CFRelease(account_cf)
+    if status == _ERR_SEC_ITEM_NOT_FOUND:
+        return None
+    if status != _ERR_SEC_SUCCESS or not result.value:
+        return None
+    try:
+        length = _CF.CFDataGetLength(result)
+        ptr = _CF.CFDataGetBytePtr(result)
+        return ctypes.string_at(ptr, length).decode("utf-8")
+    finally:
+        _CF.CFRelease(result)
+
+
+def _keychain_set(service: str, account: str, value: str) -> None:
+    if _SEC is None or _CF is None:
+        raise RuntimeError("macOS Keychain is unavailable for OAuth session storage.")
+    service_cf = _cfstr(service)
+    account_cf = _cfstr(account)
+    data_cf = _cfdata(value.encode("utf-8"))
+    query = _cfdict(
+        [
+            (_sec_symbol("kSecClass"), _sec_symbol("kSecClassGenericPassword")),
+            (_sec_symbol("kSecAttrService"), service_cf),
+            (_sec_symbol("kSecAttrAccount"), account_cf),
+        ]
+    )
+    attributes = _cfdict(
+        [
+            (_sec_symbol("kSecValueData"), data_cf),
+            (
+                _sec_symbol("kSecAttrAccessible"),
+                _sec_symbol("kSecAttrAccessibleWhenUnlockedThisDeviceOnly"),
+            ),
+        ]
+    )
+    status = _SEC.SecItemAdd(
+        _cfdict(
+            [
+                (_sec_symbol("kSecClass"), _sec_symbol("kSecClassGenericPassword")),
+                (_sec_symbol("kSecAttrService"), service_cf),
+                (_sec_symbol("kSecAttrAccount"), account_cf),
+                (_sec_symbol("kSecValueData"), data_cf),
+                (
+                    _sec_symbol("kSecAttrAccessible"),
+                    _sec_symbol("kSecAttrAccessibleWhenUnlockedThisDeviceOnly"),
+                ),
+            ]
+        ),
+        None,
+    )
+    if status == _ERR_SEC_DUPLICATE_ITEM:
+        status = _SEC.SecItemUpdate(query, attributes)
+    _CF.CFRelease(query)
+    _CF.CFRelease(attributes)
+    _CF.CFRelease(service_cf)
+    _CF.CFRelease(account_cf)
+    _CF.CFRelease(data_cf)
+    if status != _ERR_SEC_SUCCESS:
+        raise RuntimeError(f"Could not save OAuth session to Keychain (status {status}).")
+
+
+def _keychain_delete(service: str, account: str) -> None:
+    if _SEC is None or _CF is None:
+        return
+    service_cf = _cfstr(service)
+    account_cf = _cfstr(account)
+    query = _cfdict(
+        [
+            (_sec_symbol("kSecClass"), _sec_symbol("kSecClassGenericPassword")),
+            (_sec_symbol("kSecAttrService"), service_cf),
+            (_sec_symbol("kSecAttrAccount"), account_cf),
+        ]
+    )
+    _SEC.SecItemDelete(query)
+    _CF.CFRelease(query)
+    _CF.CFRelease(service_cf)
+    _CF.CFRelease(account_cf)
+
+
+class KeychainJSONStore:
+    """Keychain-backed JSON object store with the JsonFileStore interface.
+
+    OAuth session data contains refresh/access tokens and DPoP key material, so
+    it belongs in the macOS Keychain rather than a plain JSON file. The whole
+    mapping is stored as one JSON object under a single Generic Password item.
+    """
+
+    def __init__(self, service: str, account: str, legacy_file: Path | None = None) -> None:
+        self._service = service
+        self._account = account
+        self._legacy_file = legacy_file
+        self._lock = __import__("threading").Lock()
+        self._migrate_legacy_file()
+
+    def _migrate_legacy_file(self) -> None:
+        if self._legacy_file is None or not self._legacy_file.exists():
+            return
+        try:
+            with self._legacy_file.open("r", encoding="utf-8") as handle:
+                content = json.load(handle)
+        except (OSError, ValueError):
+            return
+        if not isinstance(content, dict) or not content:
+            try:
+                self._legacy_file.unlink()
+            except OSError:
+                pass
+            return
+        with self._lock:
+            existing = self._read_unlocked()
+            if not existing:
+                self._write_unlocked(content)
+        try:
+            self._legacy_file.unlink()
+        except OSError:
+            pass
+
+    def _read_unlocked(self) -> dict[str, Any]:
+        raw = _keychain_get(self._service, self._account)
+        if not raw:
+            return {}
+        try:
+            content = json.loads(raw)
+        except (ValueError, TypeError):
+            return {}
+        return content if isinstance(content, dict) else {}
+
+    def _write_unlocked(self, content: dict[str, Any]) -> None:
+        _keychain_set(
+            self._service,
+            self._account,
+            json.dumps(content, ensure_ascii=False, separators=(",", ":")),
+        )
+
+    def get(self, key: str) -> dict[str, Any] | None:
+        with self._lock:
+            value = self._read_unlocked().get(key)
+        return value if isinstance(value, dict) else None
+
+    def set(self, key: str, value: Any) -> None:
+        data = value.to_dict() if hasattr(value, "to_dict") else value
+        with self._lock:
+            content = self._read_unlocked()
+            content[key] = data
+            self._write_unlocked(content)
+
+    def delete(self, key: str) -> None:
+        with self._lock:
+            content = self._read_unlocked()
+            if key in content:
+                del content[key]
+                self._write_unlocked(content)
+
+    def all(self) -> dict[str, Any]:
+        with self._lock:
+            return dict(self._read_unlocked())
 
 
 def read_json_file(path: Path) -> Any | None:
@@ -2172,16 +2432,19 @@ class Bridge:
         message = {"event": name, **payload}
         print(json.dumps(message, ensure_ascii=False, separators=(",", ":")), flush=True)
 
+    def _oauth_session_store(self) -> KeychainJSONStore:
+        ensure_session_dir()
+        return KeychainJSONStore(OAUTH_KEYCHAIN_SERVICE, OAUTH_KEYCHAIN_ACCOUNT, OAUTH_SESSION_FILE)
+
     def _oauth_client(self) -> Any:
         if self.oauth_client is None:
             if not OAUTH_AVAILABLE:
                 raise RuntimeError("Browser sign-in isn't available in this build. Use an app password instead.")
-            ensure_session_dir()
-            # Loopback native client: no registration needed, tokens and DPoP
-            # keys live in a private JSON file so they survive an app restart.
+            # Loopback native client: no registration needed. Tokens and DPoP
+            # keys are stored in the macOS Keychain (migrating any legacy file).
             self.oauth_client = AsyncOAuthClient.loopback(
                 scope=OAUTH_SCOPES,
-                session_store=JsonFileStore(OAUTH_SESSION_FILE),
+                session_store=self._oauth_session_store(),
                 timeout=15.0,
             )
         return self.oauth_client
@@ -2268,25 +2531,39 @@ class Bridge:
         }
 
     async def oauth_restore(self, params: dict[str, Any]) -> dict[str, Any]:
-        """Restore the last browser-sign-in session, refreshing its tokens."""
+        """Restore a browser-sign-in session by DID, refreshing its tokens."""
         info = oauth_account_info()
-        if info is None:
+        did = str(params.get("did") or (info["did"] if info else "")).strip()
+        if not did:
             raise RuntimeError("No browser sign-in session is saved.")
-        if info["scope_version"] < OAUTH_SCOPE_VERSION:
-            # Earlier browser sessions only granted the basic scope, which
-            # current providers do not accept for writes. Re-authorize once so
-            # Sunset gets the post/chat permissions it needs.
+
+        # The single oauth-account.json marker is only for launch restore. A
+        # saved-account switch passes an explicit DID and must not depend on it.
+        if not params.get("did") and info and info["scope_version"] < OAUTH_SCOPE_VERSION:
             raise RuntimeError("Browser sign-in needs updated permissions. Sign in again in the browser.")
-        did = str(params.get("did") or info["did"])
+
+        # Sessions created before we requested write/chat transition scopes only
+        # have "atproto" and cannot post. Force a one-time re-authorization.
+        stored = self._oauth_session_store().get(did)
+        if isinstance(stored, dict):
+            token_set = stored.get("token_set")
+            if isinstance(token_set, dict):
+                scope = str(token_set.get("scope") or "")
+                if scope and "transition:generic" not in scope.split():
+                    raise RuntimeError(
+                        "Browser sign-in needs updated permissions. Sign in again in the browser."
+                    )
+
         session = await self._oauth_client().restore(did)
-        user = await self._adopt_oauth_session(
-            session, str(params.get("handle") or info["handle"])
+        handle_hint = str(
+            params.get("handle") or (info["handle"] if info else "") or ""
         )
-        # Restore can switch accounts from the saved-account picker, so keep
-        # the launch account marker in sync with the session we just adopted.
+        user = await self._adopt_oauth_session(session, handle_hint)
+        # Keep the launch-restore marker in sync with the adopted session so
+        # relaunch restores the last active browser account.
         save_oauth_account(
             session.did,
-            str(user.get("handle") or params.get("handle") or info["handle"]),
+            str(user.get("handle") or handle_hint),
             self.service or "",
         )
         return {
@@ -2294,19 +2571,32 @@ class Bridge:
             "oauth": True,
             "user": user,
             "did": session.did,
-            "handle": str(user.get("handle") or info["handle"]),
+            "handle": str(user.get("handle") or handle_hint),
             "service": self.service or DEFAULT_SERVICE_URL,
         }
 
     async def oauth_clear(self, params: dict[str, Any]) -> dict[str, Any]:
         """Revoke the browser session and forget it locally."""
         info = oauth_account_info()
-        if info and self.oauth_client is not None:
-            try:
-                await self.oauth_client.revoke(info["did"])
-            except Exception as exc:
-                log_event("oauth revoke", safe_error_text(exc))
+        did = str(params.get("did") or (info["did"] if info else "")).strip()
+        if did:
+            if self.oauth_client is not None:
+                try:
+                    await self.oauth_client.revoke(did)
+                except Exception as exc:
+                    log_event("oauth revoke", safe_error_text(exc))
+            else:
+                # No live client; still remove any stored session material.
+                try:
+                    self._oauth_session_store().delete(did)
+                except Exception as exc:
+                    log_event("oauth clear", safe_error_text(exc))
         clear_oauth_account()
+        # Remove legacy plaintext session file if it somehow remains.
+        try:
+            OAUTH_SESSION_FILE.unlink()
+        except OSError:
+            pass
         self.oauth_client = None
         self.oauth_session = None
         self.auth_mode = "app_password"

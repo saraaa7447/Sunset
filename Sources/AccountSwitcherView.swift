@@ -109,8 +109,7 @@ struct AccountSwitcherView: View {
     }
 
     private func subtitle(for account: SavedAccount) -> String {
-        let handle = "@\(account.handle)"
-        return account.authMode == .oauth ? "\(handle) · Browser" : handle
+        "@\(account.handle)"
     }
 
     private func actionRow(

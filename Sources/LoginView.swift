@@ -33,47 +33,33 @@ struct LoginView: View {
 
                 if !savedAccounts.accounts.isEmpty {
                     savedAccountsSection
+                    orDivider
                 }
 
                 VStack(alignment: .leading, spacing: 12) {
                     credentialField(
-                        title: "Handle",
-                        prompt: "example.bsky.app",
+                        prompt: "handle.bsky.app*",
                         text: $handle,
                         field: .handle,
                         secure: false
                     )
 
-                    VStack(alignment: .leading, spacing: 5) {
-                        credentialField(
-                            title: "App password (optional)",
-                            prompt: "xxxx-xxxx-xxxx-xxxx",
-                            text: $appPassword,
-                            field: .appPassword,
-                            secure: true
-                        )
-                        Text("Leave empty to sign in through your provider’s browser.")
-                            .font(Theme.inter(10))
-                            .foregroundColor(Theme.textSecondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
+                    credentialField(
+                        prompt: "App password",
+                        text: $appPassword,
+                        field: .appPassword,
+                        secure: true
+                    )
                     .onChange(of: appPassword) { _, _ in
                         live.prepareLoginRetry()
                     }
 
-                    VStack(alignment: .leading, spacing: 5) {
-                        credentialField(
-                            title: "Service (optional)",
-                            prompt: "https://bsky.social",
-                            text: $service,
-                            field: .service,
-                            secure: false
-                        )
-                        Text("Leave blank to detect the service from your handle.")
-                            .font(Theme.inter(10))
-                            .foregroundColor(Theme.textSecondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
+                    credentialField(
+                        prompt: "Service (optional)",
+                        text: $service,
+                        field: .service,
+                        secure: false
+                    )
                 }
 
                 if let message = live.loginError ?? live.loginMessage {
@@ -181,15 +167,26 @@ struct LoginView: View {
                 .foregroundColor(Theme.textPrimary)
         }
         .frame(maxWidth: .infinity)
-        .padding(.bottom, 2)
+        .padding(.bottom, 10)
+    }
+
+    private var orDivider: some View {
+        HStack(spacing: 10) {
+            Rectangle()
+                .fill(Theme.chromeSeparator)
+                .frame(height: 1)
+            Text("OR")
+                .font(Theme.inter(10, weight: .semibold))
+                .foregroundColor(Theme.textSecondary)
+            Rectangle()
+                .fill(Theme.chromeSeparator)
+                .frame(height: 1)
+        }
+        .padding(.vertical, 4)
     }
 
     private var savedAccountsSection: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text("Saved accounts")
-                .font(Theme.inter(11, weight: .bold))
-                .foregroundColor(Theme.textSecondary)
-
             ForEach(savedAccounts.accounts) { account in
                 HStack(spacing: 8) {
                     HStack(spacing: 9) {
@@ -213,7 +210,7 @@ struct LoginView: View {
                     Button {
                         signIn(with: account)
                     } label: {
-                        Text("Sign In")
+                        Text("Log in")
                             .font(Theme.inter(11, weight: .semibold))
                     }
                     .buttonStyle(.bordered)
@@ -243,53 +240,46 @@ struct LoginView: View {
 
     @ViewBuilder
     private func credentialField(
-        title: String,
         prompt: String,
         text: Binding<String>,
         field: Field,
         secure: Bool
     ) -> some View {
-        VStack(alignment: .leading, spacing: 5) {
-            Text(title)
-                .font(Theme.inter(11, weight: .bold))
-                .foregroundColor(Theme.textSecondary)
-
-            Group {
-                if secure {
-                    SecureField(prompt, text: text)
-                } else {
-                    TextField(prompt, text: text)
-                }
+        Group {
+            if secure {
+                SecureField(prompt, text: text)
+            } else {
+                TextField(prompt, text: text)
             }
-            .textFieldStyle(.plain)
-            .font(.system(size: 13))
-            .disableAutocorrection(true)
-            .foregroundColor(Theme.textPrimary)
-            .focused($focusedField, equals: field)
-            .disabled(live.isLoggingIn)
-            .onSubmit {
-                if field == .handle {
-                    focusedField = .appPassword
-                } else {
-                    signIn()
-                }
-            }
-            .padding(.horizontal, 10)
-            .frame(height: 34)
-            .background(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(Theme.textPrimary.opacity(0.05))
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .stroke(
-                        focusedField == field
-                            ? Theme.accent.opacity(0.8)
-                            : Theme.chromeSeparator,
-                        lineWidth: 1
-                    )
-            )
         }
+        .textFieldStyle(.plain)
+        .font(.system(size: 13))
+        .disableAutocorrection(true)
+        .foregroundColor(Theme.textPrimary)
+        .focused($focusedField, equals: field)
+        .disabled(live.isLoggingIn)
+        .onSubmit {
+            if field == .handle {
+                focusedField = .appPassword
+            } else {
+                signIn()
+            }
+        }
+        .padding(.horizontal, 10)
+        .frame(height: 34)
+        .background(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(Theme.textPrimary.opacity(0.05))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .stroke(
+                    focusedField == field
+                        ? Theme.accent.opacity(0.8)
+                        : Theme.chromeSeparator,
+                    lineWidth: 1
+                )
+        )
     }
 
     private var trimmedHandle: String {
@@ -306,10 +296,7 @@ struct LoginView: View {
     }
 
     private var buttonTitle: String {
-        if usesAppPassword {
-            return live.isLoggingIn ? "Signing in…" : "Sign in"
-        }
-        return live.isLoggingIn ? "Waiting for browser…" : "Continue in browser"
+        "Log in"
     }
 
     private var canSubmit: Bool {
@@ -397,12 +384,11 @@ struct LoginView: View {
 
     private func serviceLabel(for account: SavedAccount) -> String {
         let handleLabel = "@\(account.handle)"
-        let modeLabel = account.authMode == .oauth ? " · Browser" : ""
         guard let raw = account.service, !raw.isEmpty,
               let url = URL(string: raw.contains("://") ? raw : "https://\(raw)"),
               let host = url.host, !host.isEmpty else {
-            return handleLabel + modeLabel
+            return handleLabel
         }
-        return "\(handleLabel) · \(host)\(modeLabel)"
+        return "\(handleLabel) · \(host)"
     }
 }
