@@ -209,6 +209,14 @@ fi
 if [ "$CREATE_ZIP" -eq 1 ]; then
   ZIP_PATH="${APP%.app}.zip"
   rm -f "$ZIP_PATH"
-  ditto -c -k --sequesterRsrc --keepParent "$APP" "$ZIP_PATH"
+  APP_BASENAME="$(basename "$APP")"
+  if [ "$APP_BASENAME" = "Sunset.app" ]; then
+    ditto -c -k --sequesterRsrc --keepParent "$APP" "$ZIP_PATH"
+  else
+    STAGE_DIR="$(mktemp -d)"
+    ditto "$APP" "$STAGE_DIR/Sunset.app"
+    ditto -c -k --sequesterRsrc --keepParent "$STAGE_DIR/Sunset.app" "$ZIP_PATH"
+    rm -rf "$STAGE_DIR"
+  fi
   echo "Packaged $ZIP_PATH"
 fi
