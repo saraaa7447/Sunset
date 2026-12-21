@@ -79,17 +79,22 @@ struct AccountSwitcherView: View {
                     }
 
                     Spacer(minLength: 0)
+
+                    if current {
+                        Image(systemName: "checkmark.circle.fill")
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundColor(Theme.accent)
+                    }
                 }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 7)
+                .frame(maxWidth: .infinity, alignment: .leading)
                 .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(AccountRowButtonStyle())
             .disabled(current || live.isLoggingIn)
 
             if current {
-                Image(systemName: "checkmark.circle.fill")
-                    .font(.system(size: 15, weight: .semibold))
-                    .foregroundColor(Theme.accent)
-
                 Button("Log out") {
                     onClose()
                     Task { @MainActor in
@@ -98,14 +103,9 @@ struct AccountSwitcherView: View {
                 }
                 .controlSize(.small)
                 .disabled(live.isLoggingIn)
+                .padding(.trailing, 10)
             }
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 7)
-        .background(
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .fill(current ? Theme.accent.opacity(0.12) : Color.clear)
-        )
     }
 
     private func subtitle(for account: SavedAccount) -> String {
@@ -164,5 +164,15 @@ struct AccountSwitcherView: View {
                 .font(.system(size: 13, weight: .bold))
                 .foregroundColor(Theme.accent)
         }
+    }
+}
+
+private struct AccountRowButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .background(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(configuration.isPressed ? Theme.accent.opacity(0.12) : Color.clear)
+            )
     }
 }
