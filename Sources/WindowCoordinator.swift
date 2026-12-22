@@ -790,20 +790,29 @@ final class WindowCoordinator: NSObject, ObservableObject, NSWindowDelegate {
             return
         }
 
+        let accountCount = SavedAccountsStore.shared.accounts.count
+        let minHeight: CGFloat = 640
+        let preferredHeight = min(900, 700 + CGFloat(max(0, accountCount - 1)) * 56)
+
         let view = ThemeRefresh {
-            LoginView()
+            LoginView { [weak self] contentHeight in
+                Task { @MainActor [weak self] in
+                    guard contentHeight > 0, let self, let window = self.loginWindow else { return }
+                    // LoginView measures its own content, including saved-account
+                    // rows, error text, and helper text. Grow the window to fit.
+                    let desired = min(940, max(minHeight, contentHeight + 28))
+                    let current = window.contentView?.frame.height
+                        ?? window.contentRect(forFrameRect: window.frame).height
+                    guard abs(current - desired) > 2 else { return }
+                    window.setContentSize(NSSize(width: 400, height: desired))
+                }
+            }
                 .environmentObject(store)
                 .environmentObject(model)
                 .environmentObject(live)
                 .environmentObject(systemNotifications)
                 .environmentObject(self)
         }
-
-        let savedAccountCount = SavedAccountsStore.shared.accounts.count
-        let savedAccountsHeight = savedAccountCount == 0
-            ? 0
-            : 70 + CGFloat(savedAccountCount - 1) * 56
-        let preferredHeight = min(740, 490 + savedAccountsHeight)
 
         let window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 400, height: preferredHeight),
@@ -817,8 +826,8 @@ final class WindowCoordinator: NSObject, ObservableObject, NSWindowDelegate {
         window.backgroundColor = Theme.contentBackgroundNSColor
         window.isMovableByWindowBackground = true
         window.isReleasedWhenClosed = false
-        window.minSize = NSSize(width: 400, height: 400)
-        window.maxSize = NSSize(width: 400, height: 760)
+        window.minSize = NSSize(width: 400, height: minHeight)
+        window.maxSize = NSSize(width: 400, height: 940)
         window.setContentSize(NSSize(width: 400, height: preferredHeight))
         window.contentView = NSHostingView(rootView: view)
         window.delegate = self

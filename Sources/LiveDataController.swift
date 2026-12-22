@@ -93,6 +93,7 @@ final class LiveDataController: ObservableObject {
     @Published private(set) var cookieCount = 0
     @Published private(set) var isBootstrapping = true
     @Published private(set) var isAuthenticated = false
+    @Published private(set) var authMode: AuthMode = .appPassword
     @Published private(set) var isLoggingIn = false
     @Published private(set) var loginMessage: String?
     @Published private(set) var loginError: String?
@@ -120,6 +121,7 @@ final class LiveDataController: ObservableObject {
     private weak var windows: WindowCoordinator?
     private var allModels: () -> [AppModel] = { [] }
     private var connected = false
+    private var currentOAuthDID: String?
     private var hasBootstrapped = false
     private var hasLoadedNotifications = false
     private var backgroundTask: Task<Void, Never>?
@@ -177,30 +179,64 @@ final class LiveDataController: ObservableObject {
         "search-\(activeSearchTab.rawValue)"
     }
 
-    /// Validate a saved session on launch. With no saved session, show the
-    /// handle and app password sign-in screen.
+    /// Validate a saved session on launch. Browser sign-in sessions live in
+    /// the bridge's OAuth store; app-password sessions live in the Keychain.
+    /// With neither, show the sign-in screen.
     func bootstrap() async {
         guard !hasBootstrapped else { return }
         hasBootstrapped = true
         defer { isBootstrapping = false }
+
+        status = .starting
+        lastError = nil
+
+        if let oauthInfo = Self.oauthAccountInfo() {
+            do {
+                try await startBridge()
+                let result = try await bridge.request(
+                    method: "oauth_restore",
+                    params: ["did": oauthInfo.did, "handle": oauthInfo.handle],
+                    timeout: 90
+                )
+                try finishOAuthLogin(
+                    result: result,
+                    fallbackHandle: oauthInfo.handle,
+                    fallbackService: oauthInfo.service
+                )
+                return
+            } catch {
+                bridge.stop()
+                Self.clearOAuthAccount()
+                connected = false
+                isAuthenticated = false
+                cookieCount = 0
+                status = .disconnected
+                lastError = error.localizedDescription
+                loginMessage = "Couldn't restore your browser sign-in. Sign in again."
+            }
+            return
+        }
 
         guard let session = Self.loadStoredCookies(), !session.isEmpty else {
             status = .disconnected
             return
         }
 
-        status = .starting
-        lastError = nil
-
         do {
             try await startBridge()
-            _ = try await bridge.request(
+            let sessionResult = try await bridge.request(
                 method: "set_cookies",
                 params: ["cookies": session]
             )
             let result = try await bridge.request(method: "user")
             let account = try LiveMapper.account(fromResult: result)
-            finishLogin(account: account, cookies: session)
+            var service = Self.normalizedService(
+                (sessionResult as? [String: Any])?["service"] as? String
+            )
+            if service == nil {
+                service = SavedAccountsStore.shared.account(for: account.handle)?.service
+            }
+            finishLogin(account: account, cookies: session, service: service, authMode: .appPassword)
         } catch {
             bridge.stop()
             connected = false
@@ -212,20 +248,35 @@ final class LiveDataController: ObservableObject {
 
             let message = error.localizedDescription.lowercased()
             loginMessage = message.contains("expired") || message.contains("sign in again")
-                ? "Your saved Bluesky session expired."
-                : "Couldn't validate the saved Bluesky session."
+                ? "Your saved ATProto session expired."
+                : "Couldn't validate the saved ATProto session."
         }
     }
 
-    /// Sign in with a Bluesky handle and app password, save the session, and
-    /// load the home timeline. The app root switches to Home on success.
-    func login(handle: String, appPassword: String) async {
+    /// Keep stored service values as a PDS origin, e.g. https://example.com.
+    private static func normalizedService(_ raw: String?) -> String? {
+        var text = raw?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if text.isEmpty { return nil }
+        if !text.contains("://") { text = "https://" + text }
+        guard let url = URL(string: text), let host = url.host, !host.isEmpty else {
+            return nil
+        }
+        var origin = "\(url.scheme ?? "https")://\(host)"
+        if let port = url.port { origin += ":\(port)" }
+        return origin
+    }
+
+    /// Sign in with an ATProto handle and app password, save the session, and
+    /// load the home timeline. A service can target a non-Bluesky PDS directly;
+    /// if omitted, the bridge discovers it from the handle's DID document.
+    func login(handle: String, appPassword: String, service: String? = nil) async {
         let normalizedHandle = handle.trimmingCharacters(in: .whitespacesAndNewlines)
             .replacingOccurrences(of: "@", with: "")
         let password = appPassword.trimmingCharacters(in: .whitespacesAndNewlines)
+        let requestedService = Self.normalizedService(service)
 
         guard !normalizedHandle.isEmpty, !password.isEmpty else {
-            loginError = "Enter both your Bluesky handle and app password."
+            loginError = "Enter both your ATProto handle and app password."
             return
         }
         guard !isLoggingIn else { return }
@@ -242,7 +293,8 @@ final class LiveDataController: ObservableObject {
                 method: "login_with_token",
                 params: [
                     "handle": normalizedHandle,
-                    "password": password
+                    "password": password,
+                    "service": requestedService ?? ""
                 ],
                 timeout: 120
             )
@@ -250,16 +302,20 @@ final class LiveDataController: ObservableObject {
             let responseCookies = (result as? [String: Any])?["cookies"]
             let session = LiveMapper.cookies(from: responseCookies)
                 ?? ["session": ""]
+            let service = Self.normalizedService(
+                (result as? [String: Any])?["service"] as? String
+            ) ?? requestedService
 
             let didSavePassword = SavedAccountsStore.shared.save(
                 handle: account.handle,
                 name: account.name,
                 did: account.id,
                 avatarURL: account.avatarURL,
-                appPassword: password
+                appPassword: password,
+                service: service
             )
 
-            finishLogin(account: account, cookies: session)
+            finishLogin(account: account, cookies: session, service: service)
 
             if !didSavePassword {
                 let message = "Signed in, but macOS Keychain couldn’t save this app password. You may need to enter it again next time."
@@ -279,14 +335,125 @@ final class LiveDataController: ObservableObject {
         isLoggingIn = false
     }
 
-    /// Relogin using a remembered account's saved app password.
+    /// Browser sign-in: the PDS hosts the password page and redirects back to
+    /// a loopback port. Sunset never sees the account password.
+    func loginWithOAuth(handle: String, service: String? = nil, savedAccount: SavedAccount? = nil) async {
+        let normalizedHandle = handle.trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: "@", with: "")
+        guard !normalizedHandle.isEmpty else {
+            loginError = "Enter your ATProto handle."
+            return
+        }
+        guard !isLoggingIn else { return }
+
+        let requestedService = Self.normalizedService(service)
+        isLoggingIn = true
+        loginError = nil
+        loginMessage = nil
+        lastError = nil
+        status = .starting
+
+        do {
+            try await startBridge()
+
+            // A remembered browser account can be restored silently. If the
+            // tokens are gone, fall through to a fresh authorization.
+            if let savedAccount, savedAccount.authMode == .oauth, let did = savedAccount.did {
+                do {
+                    let result = try await bridge.request(
+                        method: "oauth_restore",
+                        params: ["did": did, "handle": normalizedHandle],
+                        timeout: 90
+                    )
+                    try finishOAuthLogin(
+                        result: result,
+                        fallbackHandle: normalizedHandle,
+                        fallbackService: requestedService ?? savedAccount.service
+                    )
+                    isLoggingIn = false
+                    return
+                } catch {
+                    loginMessage = "Your browser session expired. Opening the sign-in page again…"
+                }
+            }
+
+            let result = try await bridge.request(
+                method: "oauth_login",
+                params: [
+                    "handle": normalizedHandle,
+                    "service": requestedService ?? ""
+                ],
+                timeout: 420
+            )
+            try finishOAuthLogin(
+                result: result,
+                fallbackHandle: normalizedHandle,
+                fallbackService: requestedService
+            )
+        } catch {
+            bridge.stop()
+            connected = false
+            isAuthenticated = false
+            cookieCount = 0
+            status = .error(error.localizedDescription)
+            lastError = error.localizedDescription
+            loginError = error.localizedDescription
+        }
+
+        isLoggingIn = false
+    }
+
+    /// Store the OAuth result and finish sign-in without a session string.
+    private func finishOAuthLogin(
+        result: Any,
+        fallbackHandle: String,
+        fallbackService: String?
+    ) throws {
+        let account = try LiveMapper.account(fromResult: result)
+        let payload = result as? [String: Any]
+        let did = (payload?["did"] as? String) ?? account.id
+        let handle = (payload?["handle"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+            ?? (account.handle.isEmpty ? fallbackHandle : account.handle)
+        let service = Self.normalizedService(payload?["service"] as? String)
+            ?? fallbackService
+
+        currentOAuthDID = did
+        authMode = .oauth
+        Self.clearStoredCookies()
+        SavedAccountsStore.shared.save(
+            handle: handle,
+            name: account.name,
+            did: did,
+            avatarURL: account.avatarURL,
+            appPassword: "",
+            service: service,
+            authMode: .oauth
+        )
+
+        finishLogin(account: account, cookies: [:], service: service, authMode: .oauth)
+    }
+
+    /// Relogin using a remembered account: restore its browser session or
+    /// reuse its saved app password.
     func login(savedAccount: SavedAccount) async {
+        if savedAccount.authMode == .oauth {
+            await loginWithOAuth(
+                handle: savedAccount.handle,
+                service: savedAccount.service,
+                savedAccount: savedAccount
+            )
+            return
+        }
         guard let password = SavedAccountsStore.shared.appPassword(for: savedAccount.handle),
               !password.isEmpty else {
             loginError = "No saved app password for @\(savedAccount.handle)."
             return
         }
-        await login(handle: savedAccount.handle, appPassword: password)
+        await login(
+            handle: savedAccount.handle,
+            appPassword: password,
+            service: savedAccount.service
+        )
     }
 
     /// Clears a failed login attempt so the user can try again.
@@ -300,22 +467,45 @@ final class LiveDataController: ObservableObject {
         }
     }
 
-    private func finishLogin(account: Account, cookies: [String: String]) {
-        // The bridge may have refreshed the session, so use its latest on-disk copy.
-        var cookiesToSave = cookies
-        if let latest = Self.loadStoredCookies(),
-           let session = latest["session"],
-           !session.isEmpty {
-            cookiesToSave["session"] = session
+    private func finishLogin(
+        account: Account,
+        cookies: [String: String],
+        service: String?,
+        authMode: AuthMode = .appPassword
+    ) {
+        let cookiesToSave: [String: String]
+        if authMode == .oauth {
+            // Tokens live in the bridge's OAuth store; no session string here.
+            Self.clearStoredCookies()
+            cookiesToSave = [:]
+        } else {
+            // The bridge may have refreshed the session, so use its latest on-disk copy.
+            var latestCookies = cookies
+            if let latest = Self.loadStoredCookies(),
+               let session = latest["session"],
+               !session.isEmpty {
+                latestCookies["session"] = session
+            }
+            Self.saveCookies(latestCookies)
+            cookiesToSave = latestCookies
         }
 
-        Self.saveCookies(cookiesToSave)
         SavedAccountsStore.shared.touch(
             handle: account.handle,
             name: account.name,
             did: account.id,
-            avatarURL: account.avatarURL
+            avatarURL: account.avatarURL,
+            service: service,
+            authMode: authMode
         )
+        self.authMode = authMode
+        if authMode == .appPassword {
+            // The launch restore marker is single-account. Switching from a
+            // browser account to an app-password account must not make the
+            // next launch restore the old browser session instead.
+            currentOAuthDID = nil
+            Self.clearOAuthAccount()
+        }
         searchToken += 1
         isLoadingSearch = false
         loadingSavedSearchIDs.removeAll()
@@ -340,13 +530,20 @@ final class LiveDataController: ObservableObject {
         }
     }
 
-    func logout() {
+    func logout() async {
+        if authMode == .oauth {
+            let params: [String: Any] = currentOAuthDID.map { ["did": $0] } ?? [:]
+            _ = try? await bridge.request(method: "oauth_clear", params: params, timeout: 30)
+            Self.clearOAuthAccount()
+        }
         stopBackgroundTasks()
         requestsInFlight.removeAll()
         resetPagination()
         clearPendingHomeSkeets()
         hasLoadedNotifications = false
         bridge.stop()
+        authMode = .appPassword
+        currentOAuthDID = nil
         searchToken += 1
         isLoadingSearch = false
         loadingSavedSearchIDs.removeAll()
@@ -989,6 +1186,13 @@ final class LiveDataController: ObservableObject {
         }
 
         let bridge = self.bridge
+        bridge.onEvent = { name, payload in
+            guard name == "oauth_url", let url = payload["url"] as? String else { return }
+            Task { @MainActor in
+                guard !Task.isCancelled, let authorizationURL = URL(string: url) else { return }
+                NSWorkspace.shared.open(authorizationURL)
+            }
+        }
         try await Task.detached(priority: .userInitiated) {
             try bridge.start(pythonPath: pythonPath, scriptPath: scriptPath)
         }.value
@@ -4076,14 +4280,39 @@ final class LiveDataController: ObservableObject {
         return nil
     }
 
-    nonisolated static var cookiesURL: URL {
+    nonisolated private static var supportDirectory: URL {
         let support = FileManager.default.urls(
             for: .applicationSupportDirectory,
             in: .userDomainMask
         ).first ?? FileManager.default.homeDirectoryForCurrentUser
-        return support
-            .appendingPathComponent("Sunset", isDirectory: true)
-            .appendingPathComponent("session.json")
+        return support.appendingPathComponent("Sunset", isDirectory: true)
+    }
+
+    nonisolated static var cookiesURL: URL {
+        supportDirectory.appendingPathComponent("session.json")
+    }
+
+    nonisolated static var oauthAccountURL: URL {
+        supportDirectory.appendingPathComponent("oauth-account.json")
+    }
+
+    /// The bridge writes this after a successful browser sign-in so the app
+    /// can restore the OAuth session on launch. The DID is not a secret.
+    nonisolated static func oauthAccountInfo() -> (did: String, handle: String, service: String)? {
+        guard let data = try? Data(contentsOf: oauthAccountURL),
+              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let did = object["did"] as? String, did.hasPrefix("did:") else {
+            return nil
+        }
+        return (
+            did,
+            object["handle"] as? String ?? "",
+            object["service"] as? String ?? ""
+        )
+    }
+
+    nonisolated static func clearOAuthAccount() {
+        try? FileManager.default.removeItem(at: oauthAccountURL)
     }
 
     nonisolated static func loadStoredCookies() -> [String: String]? {

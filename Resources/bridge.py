@@ -44,15 +44,40 @@ except ImportError as exc:  # pragma: no cover - setup script installs this
     )
     raise exc
 
+try:
+    from atproto_oauth import AsyncOAuthClient, JsonFileStore
+    from atproto_oauth.loopback import LoopbackCallbackServer
+
+    OAUTH_AVAILABLE = True
+except ImportError:  # pragma: no cover - older SDK bundles have no OAuth support
+    AsyncOAuthClient = None  # type: ignore[assignment]
+    JsonFileStore = None  # type: ignore[assignment]
+    LoopbackCallbackServer = None  # type: ignore[assignment]
+    OAUTH_AVAILABLE = False
+
 
 APP_NAME = "Sunset"
 SESSION_DIR = Path.home() / "Library" / "Application Support" / APP_NAME
 SESSION_FILE = SESSION_DIR / "session.json"
 LEGACY_SESSION_FILE = SESSION_DIR / "cookies.json"
 LOCAL_BOOKMARKS_FILE = SESSION_DIR / "local_bookmarks.json"
+# OAuth tokens and DPoP keys are owned by atproto_oauth's session store. Sunset
+# only keeps the DID/handle of the account that last used browser sign-in.
+OAUTH_SESSION_FILE = SESSION_DIR / "oauth-sessions.json"
+OAUTH_ACCOUNT_FILE = SESSION_DIR / "oauth-account.json"
+OAUTH_KEYCHAIN_SERVICE = "Sunset OAuth Sessions"
+OAUTH_KEYCHAIN_ACCOUNT = "oauth-sessions"
+OAUTH_WAIT_SECONDS = 300.0
+# "atproto" alone does not grant repo writes or chat on current providers.
+# Ask for the legacy transition scopes as well so browser sign-in can post,
+# like, follow, and message. Providers that reject them fall back to atproto.
+OAUTH_SCOPES = "atproto transition:generic transition:chat.bsky"
+OAUTH_BASIC_SCOPE = "atproto"
+OAUTH_SCOPE_VERSION = 2
 
 SKYLENS_BASE = "https://skylens.redflag.ps"
 PLC_BASE = "https://plc.directory"
+DEFAULT_SERVICE_URL = "https://bsky.social"
 PUBLIC_HTTP_TIMEOUT = 6.0
 PUBLIC_CACHE_TTL = 60.0
 PUBLIC_FAILURE_COOLDOWN = 300.0
@@ -79,6 +104,9 @@ _VERBOSE = "--verbose" in sys.argv[1:] or os.getenv("SUNSET_BRIDGE_VERBOSE") == 
 # How long a single method may run before the bridge reports a friendly timeout.
 DEFAULT_METHOD_TIMEOUT = 30.0
 METHOD_TIMEOUTS: dict[str, float] = {
+    "oauth_login": OAUTH_WAIT_SECONDS + 60.0,
+    "oauth_restore": 60.0,
+    "oauth_clear": 30.0,
     "login_with_token": 45.0,
     "create_skeet": 60.0,
     "dm_conversations": 45.0,
@@ -297,6 +325,15 @@ def is_method_not_found(error: BaseException) -> bool:
     )
 
 
+def is_oauth_scope_error(error: BaseException) -> bool:
+    """Whether a provider rejected an OAuth scope request during authorize()."""
+    text = safe_error_text(error).lower()
+    return "invalid_scope" in text or (
+        "scope" in text
+        and any(word in text for word in ("unsupported", "not supported", "unknown", "not registered"))
+    )
+
+
 def friendly_error(error: BaseException) -> str:
     """Turn SDK exceptions into short, actionable AppKit-friendly messages."""
     name = type(error).__name__
@@ -307,6 +344,10 @@ def friendly_error(error: BaseException) -> str:
         return "This Bluesky service doesn’t support that feature."
     if "authfactor" in lowered or "two-factor" in lowered or "2fa" in lowered:
         return "This account requires two-factor authentication. Sign in with an app password instead."
+    if "oauth" in lowered and ("not supported" in lowered or "unsupported" in lowered):
+        return "This provider doesn’t support browser sign-in. Use an app password instead."
+    if "authorization was not completed" in lowered or "authorization request expired" in lowered:
+        return "Browser sign-in wasn’t completed in time. Try again."
     if "app password" in lowered and ("direct message" in lowered or "dm" in lowered or "permission" in lowered):
         return "This app password needs Direct Message access enabled in Bluesky settings."
     if "app password" in lowered and ("invalid" in lowered or "expired" in lowered or "revoked" in lowered):
@@ -315,8 +356,15 @@ def friendly_error(error: BaseException) -> str:
         return "Bluesky is rate limiting requests. Wait a moment and try again."
     if "timed out" in lowered or "timeout" in lowered or "invokeTimeout" in name:
         return "Bluesky didn’t respond in time. Try again."
+    if (
+        "insufficient_scope" in lowered
+        or "insufficient scope" in lowered
+        or "missing required scope" in lowered
+        or name == "ScopeMissingError"
+    ):
+        return "Your browser sign-in doesn’t allow this action. Sign in again to grant access."
     if "expired" in lowered or "unauthorized" in lowered or name in {"UnauthorizedError", "LoginRequiredError"}:
-        return "Your Bluesky session expired. Sign in again with your handle and app password."
+        return "Your session has expired. Sign in again."
     if "network" in lowered or name == "NetworkError":
         return "Couldn’t reach Bluesky. Check your internet connection and try again."
     if "poll" in lowered:
@@ -414,6 +462,264 @@ def write_private_json(path: Path, payload: Any) -> None:
         pass
 
 
+# --- macOS Keychain (OAuth session storage) ---------------------------------
+# OAuth session data includes refresh/access tokens and a DPoP private key.
+# Store it in the Keychain instead of a plain JSON file.
+
+import ctypes
+
+
+def _load_keychain_frameworks():
+
+    sec = ctypes.CDLL("/System/Library/Frameworks/Security.framework/Versions/Current/Security")
+    cf = ctypes.CDLL("/System/Library/Frameworks/CoreFoundation.framework/Versions/Current/CoreFoundation")
+
+    cf.CFStringCreateWithCString.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_uint32]
+    cf.CFStringCreateWithCString.restype = ctypes.c_void_p
+    cf.CFDataCreate.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_long]
+    cf.CFDataCreate.restype = ctypes.c_void_p
+    cf.CFDataGetLength.argtypes = [ctypes.c_void_p]
+    cf.CFDataGetLength.restype = ctypes.c_long
+    cf.CFDataGetBytePtr.argtypes = [ctypes.c_void_p]
+    cf.CFDataGetBytePtr.restype = ctypes.c_void_p
+    cf.CFDictionaryCreate.argtypes = [
+        ctypes.c_void_p,
+        ctypes.POINTER(ctypes.c_void_p),
+        ctypes.POINTER(ctypes.c_void_p),
+        ctypes.c_long,
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+    ]
+    cf.CFDictionaryCreate.restype = ctypes.c_void_p
+    cf.CFRelease.argtypes = [ctypes.c_void_p]
+    cf.CFRelease.restype = None
+
+    sec.SecItemCopyMatching.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)]
+    sec.SecItemCopyMatching.restype = ctypes.c_int32
+    sec.SecItemAdd.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+    sec.SecItemAdd.restype = ctypes.c_int32
+    sec.SecItemUpdate.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+    sec.SecItemUpdate.restype = ctypes.c_int32
+    sec.SecItemDelete.argtypes = [ctypes.c_void_p]
+    sec.SecItemDelete.restype = ctypes.c_int32
+    return sec, cf
+
+
+try:
+    _SEC, _CF = _load_keychain_frameworks()
+except Exception:  # pragma: no cover - non-mac or missing frameworks
+    _SEC = _CF = None
+
+_KCF_STRING_ENCODING_UTF8 = 0x08000100
+_ERR_SEC_SUCCESS = 0
+_ERR_SEC_ITEM_NOT_FOUND = -25300
+_ERR_SEC_DUPLICATE_ITEM = -25299
+
+
+def _cfstr(value: str):
+    return _CF.CFStringCreateWithCString(None, value.encode("utf-8"), _KCF_STRING_ENCODING_UTF8)
+
+
+def _cfdata(value: bytes):
+    return _CF.CFDataCreate(None, value, len(value))
+
+
+def _sec_symbol(name: str):
+    return ctypes.c_void_p.in_dll(_SEC, name)
+
+
+def _cf_symbol(name: str):
+    return ctypes.c_void_p.in_dll(_CF, name)
+
+
+def _cfdict(pairs: list[tuple[Any, Any]]):
+    import ctypes
+
+    keys = (ctypes.c_void_p * len(pairs))(*[k for k, _ in pairs])
+    values = (ctypes.c_void_p * len(pairs))(*[v for _, v in pairs])
+    # NULL callbacks are acceptable here: we keep all CF objects alive for the
+    # duration of the Security call, and the framework copies values it stores.
+    return _CF.CFDictionaryCreate(None, keys, values, len(pairs), None, None)
+
+
+def _keychain_get(service: str, account: str) -> str | None:
+    if _SEC is None or _CF is None:
+        return None
+    import ctypes
+
+    service_cf = _cfstr(service)
+    account_cf = _cfstr(account)
+    query = _cfdict(
+        [
+            (_sec_symbol("kSecClass"), _sec_symbol("kSecClassGenericPassword")),
+            (_sec_symbol("kSecAttrService"), service_cf),
+            (_sec_symbol("kSecAttrAccount"), account_cf),
+            (_sec_symbol("kSecReturnData"), _cf_symbol("kCFBooleanTrue")),
+            (_sec_symbol("kSecMatchLimit"), _sec_symbol("kSecMatchLimitOne")),
+        ]
+    )
+    result = ctypes.c_void_p()
+    status = _SEC.SecItemCopyMatching(query, ctypes.byref(result))
+    _CF.CFRelease(query)
+    _CF.CFRelease(service_cf)
+    _CF.CFRelease(account_cf)
+    if status == _ERR_SEC_ITEM_NOT_FOUND:
+        return None
+    if status != _ERR_SEC_SUCCESS or not result.value:
+        return None
+    try:
+        length = _CF.CFDataGetLength(result)
+        ptr = _CF.CFDataGetBytePtr(result)
+        return ctypes.string_at(ptr, length).decode("utf-8")
+    finally:
+        _CF.CFRelease(result)
+
+
+def _keychain_set(service: str, account: str, value: str) -> None:
+    if _SEC is None or _CF is None:
+        raise RuntimeError("macOS Keychain is unavailable for OAuth session storage.")
+    service_cf = _cfstr(service)
+    account_cf = _cfstr(account)
+    data_cf = _cfdata(value.encode("utf-8"))
+    query = _cfdict(
+        [
+            (_sec_symbol("kSecClass"), _sec_symbol("kSecClassGenericPassword")),
+            (_sec_symbol("kSecAttrService"), service_cf),
+            (_sec_symbol("kSecAttrAccount"), account_cf),
+        ]
+    )
+    attributes = _cfdict(
+        [
+            (_sec_symbol("kSecValueData"), data_cf),
+            (
+                _sec_symbol("kSecAttrAccessible"),
+                _sec_symbol("kSecAttrAccessibleWhenUnlockedThisDeviceOnly"),
+            ),
+        ]
+    )
+    status = _SEC.SecItemAdd(
+        _cfdict(
+            [
+                (_sec_symbol("kSecClass"), _sec_symbol("kSecClassGenericPassword")),
+                (_sec_symbol("kSecAttrService"), service_cf),
+                (_sec_symbol("kSecAttrAccount"), account_cf),
+                (_sec_symbol("kSecValueData"), data_cf),
+                (
+                    _sec_symbol("kSecAttrAccessible"),
+                    _sec_symbol("kSecAttrAccessibleWhenUnlockedThisDeviceOnly"),
+                ),
+            ]
+        ),
+        None,
+    )
+    if status == _ERR_SEC_DUPLICATE_ITEM:
+        status = _SEC.SecItemUpdate(query, attributes)
+    _CF.CFRelease(query)
+    _CF.CFRelease(attributes)
+    _CF.CFRelease(service_cf)
+    _CF.CFRelease(account_cf)
+    _CF.CFRelease(data_cf)
+    if status != _ERR_SEC_SUCCESS:
+        raise RuntimeError(f"Could not save OAuth session to Keychain (status {status}).")
+
+
+def _keychain_delete(service: str, account: str) -> None:
+    if _SEC is None or _CF is None:
+        return
+    service_cf = _cfstr(service)
+    account_cf = _cfstr(account)
+    query = _cfdict(
+        [
+            (_sec_symbol("kSecClass"), _sec_symbol("kSecClassGenericPassword")),
+            (_sec_symbol("kSecAttrService"), service_cf),
+            (_sec_symbol("kSecAttrAccount"), account_cf),
+        ]
+    )
+    _SEC.SecItemDelete(query)
+    _CF.CFRelease(query)
+    _CF.CFRelease(service_cf)
+    _CF.CFRelease(account_cf)
+
+
+class KeychainJSONStore:
+    """Keychain-backed JSON object store with the JsonFileStore interface.
+
+    OAuth session data contains refresh/access tokens and DPoP key material, so
+    it belongs in the macOS Keychain rather than a plain JSON file. The whole
+    mapping is stored as one JSON object under a single Generic Password item.
+    """
+
+    def __init__(self, service: str, account: str, legacy_file: Path | None = None) -> None:
+        self._service = service
+        self._account = account
+        self._legacy_file = legacy_file
+        self._lock = __import__("threading").Lock()
+        self._migrate_legacy_file()
+
+    def _migrate_legacy_file(self) -> None:
+        if self._legacy_file is None or not self._legacy_file.exists():
+            return
+        try:
+            with self._legacy_file.open("r", encoding="utf-8") as handle:
+                content = json.load(handle)
+        except (OSError, ValueError):
+            return
+        if not isinstance(content, dict) or not content:
+            try:
+                self._legacy_file.unlink()
+            except OSError:
+                pass
+            return
+        with self._lock:
+            existing = self._read_unlocked()
+            if not existing:
+                self._write_unlocked(content)
+        try:
+            self._legacy_file.unlink()
+        except OSError:
+            pass
+
+    def _read_unlocked(self) -> dict[str, Any]:
+        raw = _keychain_get(self._service, self._account)
+        if not raw:
+            return {}
+        try:
+            content = json.loads(raw)
+        except (ValueError, TypeError):
+            return {}
+        return content if isinstance(content, dict) else {}
+
+    def _write_unlocked(self, content: dict[str, Any]) -> None:
+        _keychain_set(
+            self._service,
+            self._account,
+            json.dumps(content, ensure_ascii=False, separators=(",", ":")),
+        )
+
+    def get(self, key: str) -> dict[str, Any] | None:
+        with self._lock:
+            value = self._read_unlocked().get(key)
+        return value if isinstance(value, dict) else None
+
+    def set(self, key: str, value: Any) -> None:
+        data = value.to_dict() if hasattr(value, "to_dict") else value
+        with self._lock:
+            content = self._read_unlocked()
+            content[key] = data
+            self._write_unlocked(content)
+
+    def delete(self, key: str) -> None:
+        with self._lock:
+            content = self._read_unlocked()
+            if key in content:
+                del content[key]
+                self._write_unlocked(content)
+
+    def all(self) -> dict[str, Any]:
+        with self._lock:
+            return dict(self._read_unlocked())
+
+
 def read_json_file(path: Path) -> Any | None:
     try:
         with path.open("r", encoding="utf-8") as handle:
@@ -436,6 +742,114 @@ def session_string_from(value: Any) -> str | None:
             if isinstance(candidate, str) and candidate.strip():
                 return candidate.strip()
     return None
+
+
+def oauth_account_info() -> dict[str, Any] | None:
+    """Return the DID/handle of the account last signed in via OAuth."""
+    payload = read_json_file(OAUTH_ACCOUNT_FILE)
+    if not isinstance(payload, dict):
+        return None
+    did = str(payload.get("did") or "").strip()
+    if not did.startswith("did:"):
+        return None
+    try:
+        scope_version = int(payload.get("scope_version") or 1)
+    except (TypeError, ValueError):
+        scope_version = 1
+    return {
+        "did": did,
+        "handle": str(payload.get("handle") or "").strip().lstrip("@"),
+        "service": str(payload.get("service") or "").strip(),
+        "scope_version": scope_version,
+    }
+
+
+def save_oauth_account(
+    did: str,
+    handle: str = "",
+    service: str = "",
+    scope_version: int = OAUTH_SCOPE_VERSION,
+) -> None:
+    write_private_json(
+        OAUTH_ACCOUNT_FILE,
+        {
+            "did": did,
+            "handle": handle.lstrip("@"),
+            "service": service,
+            "scope_version": scope_version,
+        },
+    )
+
+
+def clear_oauth_account() -> None:
+    try:
+        OAUTH_ACCOUNT_FILE.unlink()
+    except OSError:
+        pass
+
+
+def normalize_service_url(value: Any) -> str | None:
+    """Reduce a PDS/service input to its origin (no path or /xrpc suffix)."""
+    text = str(value or "").strip()
+    if not text:
+        return None
+    if "://" not in text:
+        text = "https://" + text
+    parsed = urlparse(text)
+    if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+        raise RuntimeError("Service must be a URL, for example https://example.com")
+    return f"{parsed.scheme}://{parsed.netloc}"
+
+
+def service_from_session_string(session_string: str) -> str | None:
+    """Read the PDS origin saved inside an atproto session string."""
+    fields = session_string.split(":::")
+    if len(fields) < 5:
+        return None
+    try:
+        return normalize_service_url(fields[4])
+    except RuntimeError:
+        return None
+
+
+def did_document_url(did: str) -> str | None:
+    """Public DID document URL for a PLC or web DID."""
+    if did.startswith("did:plc:"):
+        return f"{PLC_BASE}/{did}"
+    if did.startswith("did:web:"):
+        parts = [unquote(part) for part in did[len("did:web:"):].split(":")]
+        host = parts[0] if parts else ""
+        if not host:
+            return None
+        path = "/".join(parts[1:])
+        return f"https://{host}/{path}/did.json" if path else f"https://{host}/.well-known/did.json"
+    return None
+
+
+async def discover_service_for_handle(handle: str) -> str | None:
+    """Resolve a handle's DID document and return its advertised PDS origin."""
+    text = str(handle or "").strip().lstrip("@")
+    if not text:
+        return None
+    try:
+        if text.startswith("did:"):
+            did: Any = text
+        else:
+            resolver = AsyncClient()
+            response = await resolver.resolve_handle(text)
+            did = field(response, "did", None)
+        if not did:
+            return None
+        doc_url = did_document_url(str(did))
+        if not doc_url:
+            return None
+        label = urlparse(doc_url).netloc or "identity directory"
+        result = await fetch_public_json(doc_url, f"did-doc-{did}", label)
+        endpoint = current_pds_from_doc(result.get("data")) if result.get("available") else ""
+        return normalize_service_url(endpoint)
+    except Exception as exc:
+        log_event("discover service", safe_error_text(exc))
+        return None
 
 
 def load_local_bookmarks() -> list[str]:
@@ -1933,6 +2347,30 @@ def current_pds_from_doc(doc: Any) -> str:
     return ""
 
 
+def normalize_chat_did(value: Any) -> str | None:
+    text = str(value or "").strip()
+    return text if text.startswith("did:") else None
+
+
+def chat_did_from_doc(doc: Any) -> str | None:
+    """Return a service DID if the document advertises a chat service."""
+    data = to_dict(doc)
+    doc_id = str(data.get("id") or "").strip()
+    if not doc_id.startswith("did:"):
+        return None
+    for service in data.get("service", []) or []:
+        item = to_dict(service)
+        service_id = str(item.get("id") or "").lower()
+        service_type = str(item.get("type") or "").lower()
+        if (
+            service_id.endswith("#bsky_chat")
+            or service_type == "bskychatservice"
+            or service_type == "chat.bsky"
+        ):
+            return doc_id
+    return None
+
+
 def unique_history(items: list[dict[str, str]]) -> list[dict[str, str]]:
     ordered = sorted(items, key=lambda item: iso_to_ms(item.get("at")))
     result: list[dict[str, str]] = []
@@ -1982,9 +2420,193 @@ class Bridge:
         self.chat_client: AsyncClient | None = None
         self.session_string: str | None = None
         self._buffered_session: str | None = None
+        self.service: str | None = None
+        self.chat_service_override: str | None = None
+        self.oauth_client: Any = None
+        self.oauth_session: Any = None
+        self.auth_mode: str = "app_password"
 
-    def _new_client(self) -> AsyncClient:
-        client = AsyncClient()
+    @staticmethod
+    def _emit_event(name: str, **payload: Any) -> None:
+        """Send an unsolicited line to Swift, outside the request/response flow."""
+        message = {"event": name, **payload}
+        print(json.dumps(message, ensure_ascii=False, separators=(",", ":")), flush=True)
+
+    def _oauth_session_store(self) -> KeychainJSONStore:
+        ensure_session_dir()
+        return KeychainJSONStore(OAUTH_KEYCHAIN_SERVICE, OAUTH_KEYCHAIN_ACCOUNT, OAUTH_SESSION_FILE)
+
+    def _oauth_client(self) -> Any:
+        if self.oauth_client is None:
+            if not OAUTH_AVAILABLE:
+                raise RuntimeError("Browser sign-in isn't available in this build. Use an app password instead.")
+            # Loopback native client: no registration needed. Tokens and DPoP
+            # keys are stored in the macOS Keychain (migrating any legacy file).
+            self.oauth_client = AsyncOAuthClient.loopback(
+                scope=OAUTH_SCOPES,
+                session_store=self._oauth_session_store(),
+                timeout=15.0,
+            )
+        return self.oauth_client
+
+    async def _adopt_oauth_session(self, session: Any, handle_hint: str = "") -> dict[str, Any]:
+        """Attach a restored/created OAuth session to a fresh XRPC client."""
+        api = AsyncClient()
+        await api.login_oauth(session)
+        self.client = api
+        self.chat_client = None
+        self.session_string = None
+        self._buffered_session = None
+        self.oauth_session = session
+        self.auth_mode = "oauth"
+        self.service = str(session.pds_endpoint or DEFAULT_SERVICE_URL)
+        self.chat_service_override = None
+
+        user: dict[str, Any] | None = None
+        try:
+            user = await self.my_profile()
+        except Exception as exc:
+            log_event("oauth profile", safe_error_text(exc))
+        if user is None:
+            user = serialize_user(
+                {"did": session.did, "handle": handle_hint.lstrip("@")},
+                session.did,
+            )
+        return user
+
+    async def oauth_login(self, params: dict[str, Any]) -> dict[str, Any]:
+        """Start ATProto OAuth, open the browser, and finish the code exchange."""
+        handle = str(
+            params.get("handle")
+            or params.get("identifier")
+            or params.get("login")
+            or ""
+        ).strip().lstrip("@")
+        if not handle:
+            raise RuntimeError("Enter your ATProto handle.")
+
+        # With an explicit service, bind the authorization to that PDS instead
+        # of letting the resolver pick one from the handle.
+        service_hint = normalize_service_url(
+            params.get("service") or params.get("pds") or params.get("server")
+        )
+        identifier = service_hint or handle
+        client = self._oauth_client()
+
+        with LoopbackCallbackServer(client.client_metadata["redirect_uris"]) as server:
+            try:
+                url = await client.authorize(identifier, redirect_uri=server.redirect_uri)
+            except Exception as exc:
+                if not is_oauth_scope_error(exc):
+                    raise
+                # Some providers only support the basic scope. A loopback
+                # client can request a subset of its registered scopes, so
+                # retry without the transition scopes in that case.
+                log_event("oauth scope fallback", safe_error_text(exc))
+                url = await client.authorize(
+                    identifier,
+                    redirect_uri=server.redirect_uri,
+                    scope=OAUTH_BASIC_SCOPE,
+                )
+            # Swift opens this in the user's browser while we wait for redirect.
+            self._emit_event("oauth_url", url=url)
+            log_event("oauth authorize", url)
+            callback_params = await asyncio.to_thread(server.wait, OAUTH_WAIT_SECONDS)
+            result = await client.callback(callback_params)
+
+        session = result.session
+        user = await self._adopt_oauth_session(session, handle)
+        save_oauth_account(
+            session.did,
+            str(user.get("handle") or handle),
+            self.service or "",
+        )
+        return {
+            "ok": True,
+            "oauth": True,
+            "user": user,
+            "did": session.did,
+            "handle": str(user.get("handle") or handle),
+            "service": self.service or DEFAULT_SERVICE_URL,
+        }
+
+    async def oauth_restore(self, params: dict[str, Any]) -> dict[str, Any]:
+        """Restore a browser-sign-in session by DID, refreshing its tokens."""
+        info = oauth_account_info()
+        did = str(params.get("did") or (info["did"] if info else "")).strip()
+        if not did:
+            raise RuntimeError("No browser sign-in session is saved.")
+
+        # The single oauth-account.json marker is only for launch restore. A
+        # saved-account switch passes an explicit DID and must not depend on it.
+        if not params.get("did") and info and info["scope_version"] < OAUTH_SCOPE_VERSION:
+            raise RuntimeError("Browser sign-in needs updated permissions. Sign in again in the browser.")
+
+        # Sessions created before we requested write/chat transition scopes only
+        # have "atproto" and cannot post. Force a one-time re-authorization.
+        stored = self._oauth_session_store().get(did)
+        if isinstance(stored, dict):
+            token_set = stored.get("token_set")
+            if isinstance(token_set, dict):
+                scope = str(token_set.get("scope") or "")
+                if scope and "transition:generic" not in scope.split():
+                    raise RuntimeError(
+                        "Browser sign-in needs updated permissions. Sign in again in the browser."
+                    )
+
+        session = await self._oauth_client().restore(did)
+        handle_hint = str(
+            params.get("handle") or (info["handle"] if info else "") or ""
+        )
+        user = await self._adopt_oauth_session(session, handle_hint)
+        # Keep the launch-restore marker in sync with the adopted session so
+        # relaunch restores the last active browser account.
+        save_oauth_account(
+            session.did,
+            str(user.get("handle") or handle_hint),
+            self.service or "",
+        )
+        return {
+            "ok": True,
+            "oauth": True,
+            "user": user,
+            "did": session.did,
+            "handle": str(user.get("handle") or handle_hint),
+            "service": self.service or DEFAULT_SERVICE_URL,
+        }
+
+    async def oauth_clear(self, params: dict[str, Any]) -> dict[str, Any]:
+        """Revoke the browser session and forget it locally."""
+        info = oauth_account_info()
+        did = str(params.get("did") or (info["did"] if info else "")).strip()
+        if did:
+            if self.oauth_client is not None:
+                try:
+                    await self.oauth_client.revoke(did)
+                except Exception as exc:
+                    log_event("oauth revoke", safe_error_text(exc))
+            else:
+                # No live client; still remove any stored session material.
+                try:
+                    self._oauth_session_store().delete(did)
+                except Exception as exc:
+                    log_event("oauth clear", safe_error_text(exc))
+        clear_oauth_account()
+        # Remove legacy plaintext session file if it somehow remains.
+        try:
+            OAUTH_SESSION_FILE.unlink()
+        except OSError:
+            pass
+        self.oauth_client = None
+        self.oauth_session = None
+        self.auth_mode = "app_password"
+        return {"ok": True}
+
+    def _new_client(self, service: str | None = None) -> AsyncClient:
+        # An explicit service (PDS) lets non-Bluesky ATProto accounts sign in.
+        # None keeps the SDK default (bsky.social).
+        base_url = normalize_service_url(service) if service else None
+        client = AsyncClient(base_url=base_url)
 
         @client.on_session_change
         async def persist_session(event: SessionEvent, session: Any) -> None:
@@ -2002,6 +2624,12 @@ class Bridge:
     async def ensure_client(self) -> AsyncClient:
         if self.client is not None:
             return self.client
+        if self.auth_mode == "oauth" and self.oauth_session is not None:
+            # A failed request may have reset the XRPC client; the OAuth
+            # session itself is still valid and can be reattached.
+            await self._adopt_oauth_session(self.oauth_session, "")
+            assert self.client is not None
+            return self.client
         if not self.session_string:
             old = read_json_file(SESSION_FILE) or read_json_file(LEGACY_SESSION_FILE)
             self.session_string = session_string_from(old)
@@ -2011,10 +2639,54 @@ class Bridge:
         assert self.client is not None
         return self.client
 
+    async def resolve_chat_service_did(self, client: AsyncClient) -> str:
+        """Find the chat service this account's PDS should proxy to.
+
+        Most providers use Bluesky's hosted chat service. A provider that
+        advertises its own #bsky_chat service in the account DID document is
+        honored instead. An explicit override always wins.
+        """
+        if self.chat_service_override:
+            return self.chat_service_override
+        session = getattr(client, "_session", None)
+        found = chat_did_from_doc(
+            field(session, "did_doc", None) or field(session, "didDoc", None)
+        )
+        if found:
+            return found
+        try:
+            did = await self.my_did()
+        except RuntimeError:
+            did = ""
+
+        candidates: list[str] = []
+        if did:
+            candidates.append(str(did))
+        if self.service:
+            host = urlparse(self.service).netloc.split(":")[0]
+            if host:
+                candidates.extend([f"did:web:{host}", f"did:web:chat.{host}"])
+        for candidate in dict.fromkeys(candidates):
+            url = did_document_url(candidate)
+            if not url:
+                continue
+            result = await fetch_public_json(
+                url,
+                f"did-doc-{candidate}",
+                urlparse(url).netloc or "identity directory",
+            )
+            if result.get("available"):
+                found = chat_did_from_doc(result.get("data"))
+                if found:
+                    return found
+        return "did:web:api.bsky.chat"
+
     async def chat(self) -> AsyncClient:
         client = await self.ensure_client()
         if self.chat_client is None:
-            self.chat_client = client.with_bsky_chat_proxy()
+            did = await self.resolve_chat_service_did(client)
+            log_event("chat proxy", did)
+            self.chat_client = client.with_proxy("bsky_chat", did)
         return self.chat_client
 
     async def my_did(self) -> str:
@@ -2029,7 +2701,7 @@ class Bridge:
         auth_did = getattr(client, "_auth_session_did", None)
         if auth_did:
             return str(auth_did)
-        raise RuntimeError("Couldn’t determine the signed-in Bluesky account.")
+        raise RuntimeError("Couldn’t determine the signed-in ATProto account.")
 
     async def viewer_did(self) -> str | None:
         try:
@@ -2090,6 +2762,8 @@ class Bridge:
     async def reset_client(self) -> None:
         self.client = None
         self.chat_client = None
+        self.service = None
+        self.chat_service_override = None
 
     async def login_with_token(self, params: dict[str, Any]) -> dict[str, Any]:
         handle = (
@@ -2108,9 +2782,24 @@ class Bridge:
         handle = str(handle or "").strip().lstrip("@")
         password = str(password or "").strip()
         if not handle or not password:
-            raise RuntimeError("Enter your Bluesky handle and app password.")
+            raise RuntimeError("Enter your ATProto handle and app password.")
 
-        client = self._new_client()
+        service_param = (
+            params.get("service")
+            or params.get("pds")
+            or params.get("server")
+            or params.get("base_url")
+            or params.get("service_url")
+        )
+        service = normalize_service_url(service_param)
+        if service is None and not handle.lower().endswith(".bsky.social"):
+            # Discover the account's PDS from its DID document so accounts on
+            # other providers and self-hosted servers reach the right host.
+            service = await discover_service_for_handle(handle)
+        service = service or DEFAULT_SERVICE_URL
+        log_event("login service", f"{handle}: {service}")
+
+        client = self._new_client(service)
         profile = await client.login(login=handle, password=password)
         session_string = client.export_session_string()
         if session_string:
@@ -2119,25 +2808,47 @@ class Bridge:
             self._buffered_session = session_string
 
         self.client = client
-        self.chat_client = client.with_bsky_chat_proxy()
+        self.service = service
+        self.auth_mode = "app_password"
+        self.oauth_session = None
+        clear_oauth_account()
+        # Resolve the chat proxy on first DM use so sign-in stays fast.
+        self.chat_client = None
+        self.chat_service_override = normalize_chat_did(
+            params.get("chat_service") or params.get("chat_did")
+        )
         user = serialize_user(profile or await self.my_profile(), await self.viewer_did())
         return {
             "user": user,
             "cookies": {"session": session_string},
             "cookie_count": 1 if session_string else 0,
             "has_session": bool(session_string),
+            "service": service,
         }
 
     async def set_cookies(self, params: Any) -> dict[str, Any]:
+        chat_service_param = None
+        if isinstance(params, dict):
+            chat_service_param = params.get("chat_service") or params.get("chat_did")
         if isinstance(params, dict) and isinstance(params.get("cookies"), (dict, str)):
             params = params["cookies"]
         session_string = session_string_from(params)
         if not session_string:
             raise RuntimeError("No Sunset session string was provided.")
-        client = self._new_client()
+        # Session strings carry the PDS origin; restore it before importing so
+        # every XRPC call goes back to the account's own server.
+        service = service_from_session_string(session_string) or normalize_service_url(
+            params.get("service") if isinstance(params, dict) else None
+        )
+        client = self._new_client(service)
         await client.login(session_string=session_string)
         self.client = client
-        self.chat_client = client.with_bsky_chat_proxy()
+        self.service = service
+        self.auth_mode = "app_password"
+        self.oauth_session = None
+        clear_oauth_account()
+        self.chat_client = None
+        self.chat_service_override = normalize_chat_did(chat_service_param)
         self.session_string = session_string
         user = None
         try:
@@ -2149,6 +2860,7 @@ class Bridge:
             "cookie_count": 1,
             "has_session": True,
             "cookies": {"session": session_string},
+            "service": service or DEFAULT_SERVICE_URL,
         }
         if user:
             result["user"] = user
@@ -4268,6 +4980,9 @@ class Bridge:
 
 METHODS: dict[str, Callable[[Bridge, dict[str, Any]], Awaitable[dict[str, Any]]]] = {
     "ping": Bridge.ping,
+    "oauth_login": Bridge.oauth_login,
+    "oauth_restore": Bridge.oauth_restore,
+    "oauth_clear": Bridge.oauth_clear,
     "login_with_token": Bridge.login_with_token,
     "set_cookies": Bridge.set_cookies,
     "load_cookies": Bridge.load_cookies,

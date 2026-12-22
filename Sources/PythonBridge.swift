@@ -28,9 +28,9 @@ enum BridgeError: LocalizedError {
             return detail
         case .timedOut(let method):
             if method == "create_skeet" {
-                return "Bluesky did not respond in time. Check your profile before trying again; the Skeet may have been accepted."
+                return "The ATProto service did not respond in time. Check your profile before trying again; the Skeet may have been accepted."
             }
-            return "Bluesky did not respond in time. Try again."
+            return "The ATProto service did not respond in time. Try again."
         case .missingScript:
             return "bridge.py was not found in the app bundle."
         case .missingPython:
@@ -52,6 +52,10 @@ final class PythonBridge: @unchecked Sendable {
     private var pending: [Int: CheckedContinuation<Any, Error>] = [:]
     private let lock = NSLock()
     private let writeQueue = DispatchQueue(label: "Sunset.PythonBridge.write")
+
+    /// Unsolicited lines from the bridge (currently the OAuth authorization
+    /// URL) arrive here instead of matching a pending request.
+    var onEvent: ((String, [String: Any]) -> Void)?
 
     var isRunning: Bool {
         process?.isRunning ?? false
@@ -227,10 +231,16 @@ final class PythonBridge: @unchecked Sendable {
     }
 
     private func handle(line: Data) {
-        guard let object = try? JSONSerialization.jsonObject(with: line) as? [String: Any],
-              let id = object["id"] as? Int else {
+        guard let object = try? JSONSerialization.jsonObject(with: line) as? [String: Any] else {
             return
         }
+
+        if let event = object["event"] as? String {
+            onEvent?(event, object)
+            return
+        }
+
+        guard let id = object["id"] as? Int else { return }
 
         lock.lock()
         let continuation = pending.removeValue(forKey: id)
