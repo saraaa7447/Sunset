@@ -108,7 +108,7 @@ METHOD_TIMEOUTS: dict[str, float] = {
     "oauth_restore": 60.0,
     "oauth_clear": 30.0,
     "login_with_token": 45.0,
-    "create_skeet": 60.0,
+    "create_skeet": 900.0,
     "dm_conversations": 45.0,
     "dm_history": 45.0,
     "send_dm": 45.0,
@@ -128,12 +128,25 @@ METHOD_TIMEOUTS: dict[str, float] = {
 }
 
 
+BRIDGE_LOG = Path.home() / "Library" / "Logs" / "Sunset" / "bridge.log"
+
+
 def log_event(name: str, detail: str = "") -> None:
-    """Write a short diagnostic line to stderr. Never log credentials."""
-    if not _VERBOSE:
-        return
+    """Write a short diagnostic line to stderr and the bridge log. Never log credentials."""
     suffix = f" {detail}" if detail else ""
-    print(f"[SunsetBridge] {name}{suffix}", file=sys.stderr, flush=True)
+    line = f"[SunsetBridge] {name}{suffix}"
+    print(line, file=sys.stderr, flush=True)
+    try:
+        BRIDGE_LOG.parent.mkdir(parents=True, exist_ok=True)
+        with BRIDGE_LOG.open("a", encoding="utf-8") as handle:
+            handle.write(f"[{datetime.now(timezone.utc).isoformat()}] {line}\n")
+    except OSError:
+        pass
+
+
+def emit_event(name: str, **payload: Any) -> None:
+    """Write an unsolicited JSON event to stdout (bridge protocol channel)."""
+    print(json.dumps({"event": name, **payload}, ensure_ascii=False), flush=True)
 
 
 def now_ms() -> int:
@@ -4604,6 +4617,165 @@ class Bridge:
             raise RuntimeError("Bluesky allows one video per skeet, and videos can’t be mixed with photos.")
         return items
 
+    async def _upload_video_via_service(self, binary: bytes, mime_type: str, name: str) -> Any:
+        """Upload a video through Bluesky's video service and return its blob ref.
+
+        Follows the recommended flow from Bluesky docs:
+        service auth (aud=PDS, lxm=com.atproto.repo.uploadBlob) -> uploadVideo to
+        video.bsky.app -> poll getJobStatus until a blob ref is available -> use blob
+        in the post's app.bsky.embed.video.
+        """
+        client = await self.ensure_client()
+        did = await self.my_did()
+        if not did:
+            raise RuntimeError("No active Bluesky session for video upload.")
+
+        pds_host = urlparse(str(getattr(client, "_base_url", "") or "https://bsky.social")).hostname or "bsky.social"
+        auth = await client.com.atproto.server.get_service_auth(
+            models.ComAtprotoServerGetServiceAuth.Params(
+                aud=f"did:web:{pds_host}",
+                lxm="com.atproto.repo.uploadBlob",
+                exp=int(time.time()) + 30 * 60,
+            )
+        )
+        token = str(field(auth, "token") or "")
+        if not token:
+            raise RuntimeError("Bluesky did not authorize the video upload.")
+
+        import httpx
+
+        headers = {
+            "Authorization": f"Bearer {token}",
+            "Content-Type": mime_type or "video/mp4",
+            "Content-Length": str(len(binary)),
+        }
+        params = {"did": did, "name": name or "video.mp4"}
+        timeout = httpx.Timeout(900.0, connect=30.0)
+
+        total = len(binary) or 1
+        sent = {"n": 0}
+        log_event("video upload start", f"pds={pds_host} bytes={len(binary)} name={name or 'video.mp4'}")
+        started = time.monotonic()
+
+        async def upload_body() -> Any:
+            chunk_size = 256 * 1024
+            for i in range(0, len(binary), chunk_size):
+                chunk = binary[i : i + chunk_size]
+                sent["n"] += len(chunk)
+                if i == 0 or sent["n"] == total or sent["n"] // (2 * 1024 * 1024) != (sent["n"] - len(chunk)) // (2 * 1024 * 1024):
+                    emit_event(
+                        "video_upload_progress",
+                        stage="uploading",
+                        progress=min(100, int(sent["n"] * 100 / total)),
+                        sent_bytes=sent["n"],
+                        total_bytes=total,
+                    )
+                    log_event("video upload bytes", f"{sent['n']}/{total} {int((time.monotonic() - started) * 1000)}ms")
+                yield chunk
+
+        async with httpx.AsyncClient(timeout=timeout) as http:
+            emit_event("video_upload_progress", stage="uploading", progress=0, sent_bytes=0, total_bytes=total)
+            upload = await http.post(
+                "https://video.bsky.app/xrpc/app.bsky.video.uploadVideo",
+                params=params,
+                content=upload_body(),
+                headers=headers,
+            )
+            log_event("video upload response", f"status={upload.status_code} {int((time.monotonic() - started) * 1000)}ms")
+            if upload.status_code >= 400:
+                detail = ""
+                payload: dict[str, Any] = {}
+                try:
+                    payload = upload.json()
+                    detail = str(payload.get("message") or payload.get("error") or "")
+                except Exception:
+                    detail = upload.text[:200]
+                # already_exists may still include a usable job/blob.
+                job = payload.get("jobStatus") if isinstance(payload, dict) else None
+                if isinstance(job, dict):
+                    blob = job.get("blob")
+                    if blob:
+                        if isinstance(blob, dict):
+                            from atproto_client.models.blob_ref import BlobRef
+
+                            return BlobRef.model_validate(blob)
+                        return blob
+                raise RuntimeError(
+                    f"Bluesky video upload failed ({upload.status_code}){': ' + detail if detail else '.'}"
+                )
+
+            job = upload.json().get("jobStatus") or upload.json()
+            job_id = str(job.get("jobId") or job.get("job_id") or "")
+            blob = job.get("blob")
+            if blob:
+                if isinstance(blob, dict):
+                    from atproto_client.models.blob_ref import BlobRef
+
+                    return BlobRef.model_validate(blob)
+                return blob
+            if not job_id:
+                raise RuntimeError("Bluesky did not return a video processing job.")
+            log_event("video job", f"id={job_id} state={job.get('state') or 'unknown'}")
+            emit_event(
+                "video_upload_progress",
+                stage="processing",
+                progress=0,
+                state=str(job.get("state") or "JOB_STATE_CREATED"),
+            )
+
+            # Poll for processing completion. getJobStatus may report errors but still
+            # return a blob for already-processed videos, so always prefer blob.
+            for poll in range(180):  # up to ~6 minutes
+                status = await http.get(
+                    "https://video.bsky.app/xrpc/app.bsky.video.getJobStatus",
+                    params={"jobId": job_id},
+                )
+                if poll % 5 == 0:
+                    log_event("video job poll", f"poll={poll} status={status.status_code}")
+                if status.status_code >= 400:
+                    detail = ""
+                    payload: dict[str, Any] = {}
+                    try:
+                        payload = status.json()
+                        detail = str(payload.get("message") or payload.get("error") or "")
+                    except Exception:
+                        detail = status.text[:200]
+                    job = payload.get("jobStatus") if isinstance(payload, dict) else None
+                    if isinstance(job, dict) and job.get("blob"):
+                        blob = job["blob"]
+                        if isinstance(blob, dict):
+                            from atproto_client.models.blob_ref import BlobRef
+
+                            return BlobRef.model_validate(blob)
+                        return blob
+                    raise RuntimeError(
+                        f"Bluesky video processing status failed ({status.status_code}){': ' + detail if detail else '.'}"
+                    )
+                payload = status.json().get("jobStatus") or status.json()
+                state = str(payload.get("state") or "")
+                blob = payload.get("blob")
+                if blob:
+                    log_event("video job complete", f"state={state}")
+                    if isinstance(blob, dict):
+                        from atproto_client.models.blob_ref import BlobRef
+
+                        return BlobRef.model_validate(blob)
+                    return blob
+                progress = payload.get("progress")
+                log_event("video job status", f"state={state} progress={progress}")
+                emit_event(
+                    "video_upload_progress",
+                    stage="processing",
+                    progress=int(progress) if isinstance(progress, (int, float)) else None,
+                    state=state,
+                )
+                if state == "JOB_STATE_FAILED":
+                    err = str(payload.get("error") or payload.get("message") or "Video processing failed.")
+                    raise RuntimeError(err)
+                await asyncio.sleep(2)
+
+        raise RuntimeError("Bluesky video processing timed out.")
+
     async def _upload_media(self, items: list[dict[str, Any]]) -> list[dict[str, Any]]:
         client = await self.ensure_client()
         uploaded: list[dict[str, Any]] = []
@@ -4626,8 +4798,28 @@ class Bridge:
                 raise RuntimeError("A skeet attachment could not be read.")
 
             kind = str(item.get("kind") or item.get("media_kind") or "image").lower()
-            blob_response = await client.upload_blob(binary)
-            blob = field(blob_response, "blob", None)
+            is_video = kind in {"video", "gif"}
+            if kind == "video":
+                # Use Bluesky's video service for real videos (supports large files
+                # and server-side processing). Fall back to repo upload_blob if the
+                # video service is unavailable.
+                name = str(item.get("filename") or item.get("name") or Path(path_text).name or "video.mp4")
+                mime_type = str(item.get("mime_type") or item.get("mimeType") or "video/mp4")
+                try:
+                    blob = await self._upload_video_via_service(binary, mime_type, name)
+                except Exception as exc:
+                    import httpx
+
+                    # Only fall back to the older repo-upload path when the video
+                    # service itself is unreachable. Don't hide upload/processing errors.
+                    if not isinstance(exc, (httpx.ConnectError, httpx.ConnectTimeout)):
+                        raise
+                    log_event("video service unreachable; trying repo blob", safe_error_text(exc))
+                    blob_response = await client.upload_blob(binary)
+                    blob = field(blob_response, "blob", None)
+            else:
+                blob_response = await client.upload_blob(binary)
+                blob = field(blob_response, "blob", None)
             if not blob:
                 raise RuntimeError("Bluesky did not accept an attachment.")
             ratio = item.get("aspect_ratio") or {}
@@ -4638,7 +4830,7 @@ class Bridge:
                 aspect = models.AppBskyEmbedDefs.AspectRatio(width=width, height=height)
             uploaded.append(
                 {
-                    "kind": "video" if kind in {"video", "gif"} else "image",
+                    "kind": "video" if is_video else "image",
                     "blob": blob,
                     "alt": str(item.get("alt_text") or item.get("alt") or ""),
                     "aspect_ratio": aspect,
@@ -5063,6 +5255,7 @@ async def dispatch(bridge: Bridge, request_id: Any, method: str, params: dict[st
         await bridge.reset_client()
         raise
     except asyncio.TimeoutError:
+        log_event("timeout", f"{method} after {int((time.monotonic() - started) * 1000)}ms limit={timeout}s")
         await bridge.reset_client()
         return {"id": request_id, "error": f"Bluesky didn’t respond in time during {method}. Try again."}
     except BaseException as exc:  # noqa: BLE001 - one bad request must not kill the bridge

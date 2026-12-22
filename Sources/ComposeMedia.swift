@@ -49,7 +49,7 @@ enum ComposeMediaError: LocalizedError {
         case .unsupportedVideo:
             return "Choose an MP4 or MOV video."
         case .videoTooLarge:
-            return "Videos must be 100 MB or smaller."
+            return "Videos must be 500 MB or smaller."
         case .videoTooLong:
             return "Videos must be 2 minutes 20 seconds or shorter."
         case .unreadableVideo:
@@ -65,7 +65,7 @@ enum ComposeMedia {
     /// skeet is created, even though the PDS may accept larger uploads.
     static let maxImageBytes = 1_950_000
     static let maxGIFBytes = 15_000_000
-    static let maxVideoBytes = 100_000_000
+    static let maxVideoBytes = 500 * 1024 * 1024
     static let maxVideoDuration: TimeInterval = 140
 
     static let supportedImageMIMETypes: Set<String> = [

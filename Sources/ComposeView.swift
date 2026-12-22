@@ -1052,6 +1052,7 @@ struct ComposeView: View {
     @ObservedObject var controller: ComposeController
     @EnvironmentObject private var windows: WindowCoordinator
     @EnvironmentObject private var store: AppStore
+    @EnvironmentObject private var live: LiveDataController
 
     @State private var focusRequest = UUID()
     @State private var isDropTargeted = false
@@ -1082,6 +1083,9 @@ struct ComposeView: View {
                 if !controller.isEditing {
                     if !controller.attachments.isEmpty {
                         attachmentStrip
+                        if controller.isSkeeting, let progress = live.videoUploadProgress {
+                            videoUploadProgressView(progress)
+                        }
                     }
 
                     if let quote = controller.quoteDisplay {
@@ -1430,6 +1434,58 @@ struct ComposeView: View {
         }
         .frame(width: 280)
         .padding(.vertical, 4)
+    }
+
+    private func videoUploadProgressView(_ progress: LiveDataController.VideoUploadProgress) -> some View {
+        let label: String = {
+            switch progress.stage {
+            case "uploading":
+                if let sent = progress.sentBytes, let total = progress.totalBytes, total > 0 {
+                    let sentMB = Double(sent) / 1_048_576
+                    let totalMB = Double(total) / 1_048_576
+                    return String(format: "Uploading video… %.0f/%.0f MB", sentMB, totalMB)
+                }
+                return "Uploading video…"
+            case "processing":
+                if let p = progress.progress {
+                    return "Processing video… \(p)%"
+                }
+                return "Processing video…"
+            default:
+                return controller.skeetingStatus ?? "Uploading video…"
+            }
+        }()
+
+        let fraction: Double? = {
+            switch progress.stage {
+            case "uploading":
+                if let sent = progress.sentBytes, let total = progress.totalBytes, total > 0 {
+                    return Double(sent) / Double(total)
+                }
+                return nil
+            case "processing":
+                if let p = progress.progress {
+                    return Double(p) / 100.0
+                }
+                return nil
+            default:
+                return nil
+            }
+        }()
+
+        return VStack(alignment: .leading, spacing: 6) {
+            Text(label)
+                .font(Theme.inter(11, weight: .medium))
+                .foregroundColor(Theme.textSecondary)
+            if let fraction {
+                ProgressView(value: fraction)
+                    .progressViewStyle(.linear)
+            } else {
+                ProgressView()
+                    .progressViewStyle(.linear)
+            }
+        }
+        .padding(.top, 4)
     }
 
     private var attachmentStrip: some View {

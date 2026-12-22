@@ -1177,6 +1177,16 @@ final class LiveDataController: ObservableObject {
         }.value
     }
 
+    struct VideoUploadProgress: Sendable, Equatable {
+        let stage: String
+        let progress: Int?
+        let sentBytes: Int?
+        let totalBytes: Int?
+        let state: String?
+    }
+
+    @Published private(set) var videoUploadProgress: VideoUploadProgress?
+
     private func startBridge() async throws {
         guard let pythonPath = Self.pythonPath() else {
             throw BridgeError.missingPython
@@ -1187,10 +1197,22 @@ final class LiveDataController: ObservableObject {
 
         let bridge = self.bridge
         bridge.onEvent = { name, payload in
-            guard name == "oauth_url", let url = payload["url"] as? String else { return }
-            Task { @MainActor in
-                guard !Task.isCancelled, let authorizationURL = URL(string: url) else { return }
-                NSWorkspace.shared.open(authorizationURL)
+            Task { @MainActor [weak self] in
+                guard let self, !Task.isCancelled else { return }
+                if name == "oauth_url", let url = payload["url"] as? String,
+                   let authorizationURL = URL(string: url) {
+                    NSWorkspace.shared.open(authorizationURL)
+                    return
+                }
+                if name == "video_upload_progress" {
+                    self.videoUploadProgress = VideoUploadProgress(
+                        stage: payload["stage"] as? String ?? "",
+                        progress: payload["progress"] as? Int,
+                        sentBytes: payload["sent_bytes"] as? Int,
+                        totalBytes: payload["total_bytes"] as? Int,
+                        state: payload["state"] as? String
+                    )
+                }
             }
         }
         try await Task.detached(priority: .userInitiated) {
@@ -3965,6 +3987,8 @@ final class LiveDataController: ObservableObject {
         media: [[String: Any]] = [],
         poll: SkeetPoll? = nil
     ) async throws -> Skeet? {
+        videoUploadProgress = nil
+        defer { videoUploadProgress = nil }
         let temporaryMediaURLs = media.compactMap { item -> URL? in
             guard item["temporary"] as? Bool == true,
                   let path = item["path"] as? String else {
@@ -4006,7 +4030,7 @@ final class LiveDataController: ObservableObject {
         let result = try await bridge.request(
             method: "create_skeet",
             params: params,
-            timeout: 300
+            timeout: 900
         )
         let created = LiveMapper.createdSkeet(from: result)
         if let skeet = created {

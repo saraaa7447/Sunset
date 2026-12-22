@@ -101,7 +101,9 @@ final class PythonBridge: @unchecked Sendable {
             let data = handle.availableData
             guard !data.isEmpty else { return }
             if let text = String(data: data, encoding: .utf8), !text.isEmpty {
-                FileHandle.standardError.write(Data("[bridge] \(text)".utf8))
+                let line = "[bridge] \(text)"
+                FileHandle.standardError.write(Data(line.utf8))
+                NSLog("%@", line)
             }
         }
 
