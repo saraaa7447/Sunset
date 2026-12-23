@@ -125,10 +125,31 @@ final class AppStore: ObservableObject {
         // avoids persistence calls all over the store.
         objectWillChange
             .sink { [weak self] _ in
-                // Any change can affect a timeline. Drop derived timelines
-                // before the next view read.
-                self?.timelineCache.removeAll(keepingCapacity: true)
                 self?.scheduleCachePersist()
+            }
+            .store(in: &cacheObservers)
+
+        // Derived timelines depend only on the skeet collections below; mute
+        // and timeline filters are part of the cache key. Clearing on every
+        // store change (unread counts, conversations, profiles) made every
+        // view read re-filter and re-sort whole feeds.
+        let timelineInputs: [AnyPublisher<Void, Never>] = [
+            $homeSkeets.map { _ in () }.eraseToAnyPublisher(),
+            $followingSkeets.map { _ in () }.eraseToAnyPublisher(),
+            $bookmarkedSkeets.map { _ in () }.eraseToAnyPublisher(),
+            $searchSkeets.map { _ in () }.eraseToAnyPublisher(),
+            $savedSearchSkeetsByID.map { _ in () }.eraseToAnyPublisher(),
+            $profileSkeets.map { _ in () }.eraseToAnyPublisher(),
+            $profileTabSkeets.map { _ in () }.eraseToAnyPublisher(),
+            $listSkeets.map { _ in () }.eraseToAnyPublisher(),
+            $skeetReplies.map { _ in () }.eraseToAnyPublisher(),
+            $detailSkeets.map { _ in () }.eraseToAnyPublisher()
+        ]
+        Publishers.MergeMany(timelineInputs)
+            .sink { [weak self] _ in
+                // @Published emits before the new value is stored, and no
+                // view reads in between, so the next read rebuilds.
+                self?.timelineCache.removeAll(keepingCapacity: true)
             }
             .store(in: &cacheObservers)
     }
@@ -655,13 +676,35 @@ final class AppStore: ObservableObject {
         }
     }
 
+    /// Result of prepending new posts to Home or Following.
+    struct FeedMerge {
+        let added: Int
+        /// Older posts fell off the bottom because of the feed cap.
+        let trimmedOlder: Bool
+    }
+
+    /// Home and Following keep at most this many posts after new ones are
+    /// prepended. Without a cap they grew for the whole session, and every
+    /// change re-filtered, re-sorted, and re-saved the entire feed.
+    static let maximumFeedSkeets = 1_000
+
+    /// Posts per feed written to the on-disk snapshot, which is decoded at
+    /// launch. Restoring the newest page or so is enough to paint instantly.
+    private let maximumPersistedFeedSkeets = 200
+
+    private static func capped(_ skeets: [Skeet]) -> (skeets: [Skeet], trimmed: Bool) {
+        guard skeets.count > maximumFeedSkeets else { return (skeets, false) }
+        return (Array(skeets.prefix(maximumFeedSkeets)), true)
+    }
+
     @discardableResult
-    func mergeHomeSkeets(_ skeets: [Skeet]) -> Int {
+    func mergeHomeSkeets(_ skeets: [Skeet]) -> FeedMerge {
         archiveIngest(skeets: skeets)
         let merged = prependUnique(homeSkeets, skeets)
-        homeSkeets = merged.skeets
+        let capped = Self.capped(merged.skeets)
+        homeSkeets = capped.skeets
         objectWillChange.send()
-        return merged.added
+        return FeedMerge(added: merged.added, trimmedOlder: capped.trimmed)
     }
 
     @discardableResult
@@ -733,19 +776,17 @@ final class AppStore: ObservableObject {
         merged.isLiked = fresh.isLiked
         merged.isReskeeted = fresh.isReskeeted
         merged.isBookmarked = fresh.isBookmarked
-        if let poll = fresh.poll {
-            merged.poll = poll
-        }
         return merged
     }
 
     @discardableResult
-    func mergeFollowingSkeets(_ skeets: [Skeet]) -> Int {
+    func mergeFollowingSkeets(_ skeets: [Skeet]) -> FeedMerge {
         archiveIngest(skeets: skeets)
         let merged = prependUnique(followingSkeets, skeets)
-        followingSkeets = merged.skeets
+        let capped = Self.capped(merged.skeets)
+        followingSkeets = capped.skeets
         objectWillChange.send()
-        return merged.added
+        return FeedMerge(added: merged.added, trimmedOlder: capped.trimmed)
     }
 
     @discardableResult
@@ -1175,12 +1216,6 @@ final class AppStore: ObservableObject {
         }
     }
 
-    func updatePoll(skeetID: String, poll: SkeetPollInfo) {
-        mutateSkeet(id: skeetID) { skeet in
-            skeet.poll = poll
-        }
-    }
-
     func canDelete(_ skeet: Skeet) -> Bool {
         skeet.author.id == currentAccount.id
     }
@@ -1302,10 +1337,13 @@ final class AppStore: ObservableObject {
     /// Applies an interaction change to every cached copy. Only the changed
     /// skeet is re-indexed, not the whole ID index.
     private func mutateSkeet(id: String, _ transform: (inout Skeet) -> Void) {
-        var updated = mutate(&homeSkeets, id: id, transform)
-        if updated == nil { updated = mutate(&followingSkeets, id: id, transform) }
-        if updated == nil { updated = mutate(&bookmarkedSkeets, id: id, transform) }
-        if updated == nil { updated = mutate(&searchSkeets, id: id, transform) }
+        // Every cache that holds a copy must change. Home and Following hold
+        // the same posts, so stopping at the first hit left stale copies.
+        let home = mutate(&homeSkeets, id: id, transform)
+        let following = mutate(&followingSkeets, id: id, transform)
+        let bookmarked = mutate(&bookmarkedSkeets, id: id, transform)
+        let search = mutate(&searchSkeets, id: id, transform)
+        var updated = home ?? following ?? bookmarked ?? search
 
         for searchID in Array(savedSearchSkeetsByID.keys) {
             guard var skeets = savedSearchSkeetsByID[searchID] else { continue }
@@ -1431,22 +1469,6 @@ final class AppStore: ObservableObject {
         searchSkeets = []
     }
 
-    func selectAccount(_ account: Account) {
-        guard let index = accounts.firstIndex(where: { $0.id == account.id }) else { return }
-        guard account.id != currentAccount.id else { return }
-
-        flushCache()
-        currentAccountIndex = index
-        cacheAccountID = account.id
-        clearLiveData()
-        if let snapshot = TabCacheStore.shared.snapshot(for: account.id) {
-            restoreCache(snapshot)
-        }
-        profiles[account.handle.lowercased()] = account
-        objectWillChange.send()
-        scheduleCachePersist()
-    }
-
     private func scheduleCachePersist() {
         guard let accountID = cacheAccountID else { return }
         cachePersistTask?.cancel()
@@ -1482,8 +1504,8 @@ final class AppStore: ObservableObject {
         }
         return TabCacheSnapshot(
             savedAt: Date(),
-            homeSkeets: homeSkeets,
-            followingSkeets: followingSkeets,
+            homeSkeets: Array(homeSkeets.prefix(maximumPersistedFeedSkeets)),
+            followingSkeets: Array(followingSkeets.prefix(maximumPersistedFeedSkeets)),
             bookmarkedSkeets: bookmarkedSkeets,
             notifications: notifications,
             notificationsByFilter: filterCache,

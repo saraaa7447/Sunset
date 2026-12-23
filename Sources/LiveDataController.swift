@@ -90,8 +90,10 @@ final class LiveDataController: ObservableObject {
     /// parent keeps its own reply_to_id link up to the root.
     @Published private(set) var detailAncestorsByID: [String: [Skeet]] = [:]
     @Published private(set) var lastError: String?
-    @Published private(set) var cookieCount = 0
     @Published private(set) var isBootstrapping = true
+    /// Launch restore failed for a transient reason and kept the saved
+    /// session. The sign-in window offers to reconnect.
+    @Published private(set) var canRetrySavedSession = false
     @Published private(set) var isAuthenticated = false
     @Published private(set) var authMode: AuthMode = .appPassword
     @Published private(set) var isLoggingIn = false
@@ -139,6 +141,8 @@ final class LiveDataController: ObservableObject {
     private var lastRefreshByFeed: [String: Date] = [:]
     private let refreshFreshness: TimeInterval = 20
     private var accountListStates: [AccountListSource: AccountListState] = [:]
+    private var isRecoveringBridge = false
+    private var bridgeRestartDates: [Date] = []
 
     init(
         store: AppStore,
@@ -206,13 +210,19 @@ final class LiveDataController: ObservableObject {
                 return
             } catch {
                 bridge.stop()
-                Self.clearOAuthAccount()
                 connected = false
                 isAuthenticated = false
-                cookieCount = 0
                 status = .disconnected
                 lastError = error.localizedDescription
-                loginMessage = "Couldn't restore your browser sign-in. Sign in again."
+                if (error as? BridgeError)?.isAuthInvalid == true {
+                    Self.clearOAuthAccount()
+                    loginMessage = "Couldn't restore your browser sign-in. Sign in again."
+                } else {
+                    // Offline or the service is down. Keep the sign-in so a
+                    // reconnect or the next launch can restore it.
+                    canRetrySavedSession = true
+                    loginMessage = "Couldn't reach your ATProto service. Your sign-in is saved; reconnect when you're online."
+                }
             }
             return
         }
@@ -241,16 +251,29 @@ final class LiveDataController: ObservableObject {
             bridge.stop()
             connected = false
             isAuthenticated = false
-            cookieCount = 0
             status = .disconnected
             lastError = error.localizedDescription
-            Self.clearStoredCookies()
-
-            let message = error.localizedDescription.lowercased()
-            loginMessage = message.contains("expired") || message.contains("sign in again")
-                ? "Your saved ATProto session expired."
-                : "Couldn't validate the saved ATProto session."
+            if (error as? BridgeError)?.isAuthInvalid == true {
+                Self.clearStoredCookies()
+                loginMessage = "Your saved ATProto session expired."
+            } else {
+                // Offline or the service is down. Keep the session so a
+                // reconnect or the next launch can restore it.
+                canRetrySavedSession = true
+                loginMessage = "Couldn't reach your ATProto service. Your session is saved; reconnect when you're online."
+            }
         }
+    }
+
+    /// Run the launch restore again after a transient failure (for example,
+    /// the Mac was offline at launch). The saved session was kept for this.
+    func retrySavedSession() async {
+        guard canRetrySavedSession, !isAuthenticated, !isLoggingIn else { return }
+        canRetrySavedSession = false
+        hasBootstrapped = false
+        isBootstrapping = true
+        loginMessage = nil
+        await bootstrap()
     }
 
     /// Keep stored service values as a PDS origin, e.g. https://example.com.
@@ -326,7 +349,6 @@ final class LiveDataController: ObservableObject {
             bridge.stop()
             connected = false
             isAuthenticated = false
-            cookieCount = 0
             status = .error(error.localizedDescription)
             lastError = error.localizedDescription
             loginError = error.localizedDescription
@@ -394,7 +416,6 @@ final class LiveDataController: ObservableObject {
             bridge.stop()
             connected = false
             isAuthenticated = false
-            cookieCount = 0
             status = .error(error.localizedDescription)
             lastError = error.localizedDescription
             loginError = error.localizedDescription
@@ -473,11 +494,9 @@ final class LiveDataController: ObservableObject {
         service: String?,
         authMode: AuthMode = .appPassword
     ) {
-        let cookiesToSave: [String: String]
         if authMode == .oauth {
             // Tokens live in the bridge's OAuth store; no session string here.
             Self.clearStoredCookies()
-            cookiesToSave = [:]
         } else {
             // The bridge may have refreshed the session, so use its latest on-disk copy.
             var latestCookies = cookies
@@ -487,7 +506,6 @@ final class LiveDataController: ObservableObject {
                 latestCookies["session"] = session
             }
             Self.saveCookies(latestCookies)
-            cookiesToSave = latestCookies
         }
 
         SavedAccountsStore.shared.touch(
@@ -510,7 +528,7 @@ final class LiveDataController: ObservableObject {
         isLoadingSearch = false
         loadingSavedSearchIDs.removeAll()
         savedSearchTokens.removeAll()
-        cookieCount = cookiesToSave.count
+        canRetrySavedSession = false
         connected = true
         requestsInFlight.removeAll()
         resetPagination()
@@ -550,7 +568,6 @@ final class LiveDataController: ObservableObject {
         savedSearchTokens.removeAll()
         connected = false
         isAuthenticated = false
-        cookieCount = 0
         status = .disconnected
         lastError = nil
         loginMessage = nil
@@ -616,9 +633,7 @@ final class LiveDataController: ObservableObject {
         guard context.navigationGate.hasBeenStable(for: 0.75) else {
             return
         }
-        let navigationToken = context.navigationGate.generation
         await refreshActiveContent(stageNewSkeets: true, model: context)
-        guard context.navigationGate.isCurrent(navigationToken) else { return }
     }
 
     /// Refresh in the background without loading indicators.
@@ -637,9 +652,7 @@ final class LiveDataController: ObservableObject {
             return
         }
         lastBackgroundRefresh = Date()
-        let navigationToken = context.navigationGate.generation
         await refreshActiveContent(stageNewSkeets: true, model: context)
-        guard context.navigationGate.isCurrent(navigationToken) else { return }
     }
 
     func refreshSelectedHomeFeed(
@@ -751,9 +764,7 @@ final class LiveDataController: ObservableObject {
               shouldRefresh(feed: feed) else {
             return
         }
-        let navigationToken = context.navigationGate.generation
         await refreshActiveContent(stageNewSkeets: true, model: context)
-        guard context.navigationGate.isCurrent(navigationToken) else { return }
     }
 
     /// Start a navigation request while the transition animates. `beginRequest`
@@ -951,24 +962,30 @@ final class LiveDataController: ObservableObject {
         clearPendingHomeSkeets(following: following)
         guard !skeets.isEmpty else { return nil }
 
-        if following {
-            store.mergeFollowingSkeets(skeets)
-        } else {
-            store.mergeHomeSkeets(skeets)
-        }
+        prependToHomeFeed(skeets, following: following)
         markRefreshed(following ? "following" : "home")
         let visible = following ? store.followingTimeline() : store.homeTimeline()
         return visible.first?.id
     }
 
+    /// Prepends posts to Home or Following. When the feed cap drops older
+    /// posts off the bottom, the saved cursor would continue after them and
+    /// leave a gap, so loading more ends at the new bottom instead.
+    private func prependToHomeFeed(_ skeets: [Skeet], following: Bool) {
+        let result = following
+            ? store.mergeFollowingSkeets(skeets)
+            : store.mergeHomeSkeets(skeets)
+        let feed = following ? "following" : "home"
+        if result.trimmedOlder, var page = pagination[feed] {
+            page.nextCursor = nil
+            pagination[feed] = page
+        }
+    }
+
     private func stageHomeSkeets(_ skeets: [Skeet], following: Bool) {
         let existing = following ? store.followingSkeets : store.homeSkeets
         guard !existing.isEmpty else {
-            if following {
-                store.mergeFollowingSkeets(skeets)
-            } else {
-                store.mergeHomeSkeets(skeets)
-            }
+            prependToHomeFeed(skeets, following: following)
             clearPendingHomeSkeets(following: following)
             return
         }
@@ -1106,8 +1123,7 @@ final class LiveDataController: ObservableObject {
                     text: scheduled.text,
                     replyTo: scheduled.replyToID,
                     quoteURL: scheduled.quoteURL,
-                    media: media,
-                    poll: scheduled.poll
+                    media: media
                 )
                 ScheduledSkeetStore.shared.delete(scheduled)
                 systemNotifications?.notifyScheduledSkeetSent(
@@ -1215,10 +1231,67 @@ final class LiveDataController: ObservableObject {
                 }
             }
         }
+        bridge.onUnexpectedExit = { exitStatus in
+            Task { @MainActor [weak self] in
+                await self?.recoverFromBridgeExit(exitStatus: exitStatus)
+            }
+        }
         try await Task.detached(priority: .userInitiated) {
             try bridge.start(pythonPath: pythonPath, scriptPath: scriptPath)
         }.value
         _ = try await bridge.request(method: "ping")
+    }
+
+    /// The helper died while signed in (a crash, or killed by the system).
+    /// Restart it and reattach the saved session so the app keeps working
+    /// instead of failing every request until relaunch.
+    private func recoverFromBridgeExit(exitStatus: Int32) async {
+        guard connected, !isRecoveringBridge else { return }
+        NSLog("Sunset bridge exited unexpectedly (status %d)", exitStatus)
+
+        // Cap restarts so a helper that crashes on startup doesn't loop.
+        let now = Date()
+        bridgeRestartDates.removeAll { now.timeIntervalSince($0) > 300 }
+        guard bridgeRestartDates.count < 3 else {
+            stopBackgroundTasks()
+            connected = false
+            let message = "The Python bridge keeps stopping. Quit and reopen Sunset."
+            lastError = message
+            status = .error(message)
+            return
+        }
+        bridgeRestartDates.append(now)
+
+        isRecoveringBridge = true
+        defer { isRecoveringBridge = false }
+        // Requests that were waiting on the dead helper have already failed.
+        requestsInFlight.removeAll()
+
+        do {
+            try await startBridge()
+            if authMode == .oauth, let did = currentOAuthDID {
+                _ = try await bridge.request(
+                    method: "oauth_restore",
+                    params: ["did": did, "handle": store.currentAccount.handle],
+                    timeout: 90
+                )
+            } else if let session = Self.loadStoredCookies(), !session.isEmpty {
+                _ = try await bridge.request(
+                    method: "set_cookies",
+                    params: ["cookies": session]
+                )
+            } else {
+                throw BridgeError.notRunning
+            }
+            lastError = nil
+            if case .error = status {
+                status = .connected
+            }
+        } catch {
+            let message = "Lost connection to the Python bridge: \(error.localizedDescription)"
+            lastError = message
+            status = .error(message)
+        }
     }
 
     /// Decode bridge JSON into Swift models away from the main actor. The
@@ -1324,11 +1397,7 @@ final class LiveDataController: ObservableObject {
             if stageNewSkeets {
                 stageHomeSkeets(skeets, following: following)
             } else {
-                if following {
-                    store.mergeFollowingSkeets(skeets)
-                } else {
-                    store.mergeHomeSkeets(skeets)
-                }
+                prependToHomeFeed(skeets, following: following)
                 clearPendingHomeSkeets(following: following)
             }
             initializePagination(
@@ -3116,7 +3185,6 @@ final class LiveDataController: ObservableObject {
                 if detail.isBlocked {
                     let display = await savedCopy(of: detail, archived: archived) ?? detail
                     let hasSavedCopy = display.author.handle != "blocked"
-                    DebugLog.write("main store blocked start id=\(detail.id)")
                     store.setDetailSkeet(display, archive: hasSavedCopy)
                     store.replaceSkeet(id: skeet.id, with: display, archive: hasSavedCopy)
                     for context in allModels() {
@@ -3133,21 +3201,15 @@ final class LiveDataController: ObservableObject {
                         store.setDetailSkeet(parent)
                     }
                     persistedAncestors.append(contentsOf: restored)
-                    DebugLog.write("main store blocked done id=\(detail.id)")
                 } else {
-                    DebugLog.write("main store start id=\(detail.id) replyTo=\(detail.replyToID ?? "nil")")
                     store.setDetailSkeet(detail)
-                    DebugLog.write("main store after setDetailSkeet")
                     store.replaceSkeet(id: skeet.id, with: detail)
-                    DebugLog.write("main store after replaceSkeet")
                     for context in allModels() {
                         context.skeetWasUpdated(oldID: skeet.id, skeet: detail)
                     }
-                    DebugLog.write("main store after skeetWasUpdated")
                     persistedDetail = detail
                 }
             }
-            DebugLog.write("loadSkeetDetail id=\(skeet.id) statusID=\(skeet.statusID) mapped.main=\(mapped.skeet?.id ?? "nil") mapped.main.replyToID=\(mapped.skeet?.replyToID ?? "nil") ancestors=\(mapped.ancestors.map { "\($0.id)|replyTo=\($0.replyToID ?? "nil")" }) replies=\(mapped.replies.count)")
 
             var restoredIDs = Set<String>()
             for ancestor in mapped.ancestors {
@@ -3173,12 +3235,10 @@ final class LiveDataController: ObservableObject {
                     persistedAncestors.append(ancestor)
                     restoredIDs.insert(ancestor.id)
                 }
-                DebugLog.write("stored ancestor id=\(ancestor.id) statusID=\(ancestor.statusID) replyTo=\(ancestor.replyToID ?? "nil")")
             }
             // Refresh action state for every reply in the thread, including
             // rows on pages that were not reloaded.
             let replyStates = LiveMapper.replyStates(from: result)
-            let liveReplyIDs = LiveMapper.replyIDs(from: result)
             if !replyStates.isEmpty {
                 store.updateReplyActionStates(skeetID: resolvedID, states: replyStates)
             }
@@ -3984,8 +4044,7 @@ final class LiveDataController: ObservableObject {
         text: String,
         replyTo: String? = nil,
         quoteURL: String? = nil,
-        media: [[String: Any]] = [],
-        poll: SkeetPoll? = nil
+        media: [[String: Any]] = []
     ) async throws -> Skeet? {
         videoUploadProgress = nil
         defer { videoUploadProgress = nil }
@@ -4020,12 +4079,6 @@ final class LiveDataController: ObservableObject {
         if !media.isEmpty {
             params["media"] = media
         }
-        if let poll {
-            params["poll"] = [
-                "choices": poll.normalizedChoices,
-                "duration_minutes": poll.durationMinutes
-            ]
-        }
 
         let result = try await bridge.request(
             method: "create_skeet",
@@ -4043,44 +4096,6 @@ final class LiveDataController: ObservableObject {
         // Refreshing Home here would clear staged Home skeets while the user is
         // on another tab. The active screen refreshes on its normal schedule.
         return created
-    }
-
-    func editSkeet(_ skeet: Skeet, text: String) async throws {
-        guard connected else {
-            throw BridgeError.notRunning
-        }
-
-        var params: [String: Any] = [
-            "skeet_id": skeet.statusID,
-            "text": text
-        ]
-        let mediaIDs = skeet.media.compactMap(\.mediaID)
-        if !mediaIDs.isEmpty {
-            params["media_ids"] = mediaIDs
-        }
-        if let pollID = skeet.poll?.id, !pollID.isEmpty {
-            params["poll_uri"] = pollID
-        }
-        if let quoteURL = skeet.quotedSkeet?.urlString {
-            params["quote_url"] = quoteURL
-        }
-        if let replyToID = skeet.replyToID, !replyToID.isEmpty {
-            params["reply_to"] = replyToID
-        }
-
-        let result = try await bridge.request(
-            method: "edit_skeet",
-            params: params,
-            timeout: 150
-        )
-        guard let updated = LiveMapper.createdSkeet(from: result) else {
-            throw BridgeError.invalidResponse("Bluesky did not return the edited Skeet.")
-        }
-        store.replaceSkeet(id: skeet.id, with: updated)
-        for context in allModels() {
-            context.skeetWasUpdated(oldID: skeet.id, skeet: updated)
-        }
-        model?.showToast("Skeet updated")
     }
 
     @discardableResult
@@ -4130,45 +4145,6 @@ final class LiveDataController: ObservableObject {
             model?.showToast(error.localizedDescription)
             return false
         }
-    }
-
-    @discardableResult
-    func votePoll(skeet: Skeet, choice: SkeetPollChoice) async -> Bool {
-        guard connected, let poll = skeet.poll else { return false }
-        do {
-            let result = try await bridge.request(
-                method: "vote_poll",
-                params: [
-                    "skeet_id": skeet.statusID,
-                    "card_uri": poll.id,
-                    "card_name": poll.name,
-                    "choice": choice.number
-                ]
-            )
-            if let updated = LiveMapper.updatedPoll(from: result) {
-                store.updatePoll(skeetID: skeet.id, poll: updated)
-            } else {
-                store.updatePoll(
-                    skeetID: skeet.id,
-                    poll: pollWithSelection(poll, choice: choice)
-                )
-            }
-            lastError = nil
-            return true
-        } catch {
-            lastError = error.localizedDescription
-            model?.showToast(error.localizedDescription)
-            return false
-        }
-    }
-
-    private func pollWithSelection(
-        _ poll: SkeetPollInfo,
-        choice: SkeetPollChoice
-    ) -> SkeetPollInfo {
-        var updated = poll
-        updated.selectedChoice = choice.number
-        return updated
     }
 
     /// The like button updates the store first, so the heart fills right away.
@@ -4939,46 +4915,12 @@ enum LiveMapper {
         let authorDictionary = dictionary["author"] as? [String: Any] ?? [:]
         let author = account(fromUser: authorDictionary)
 
-        let media: [Media] = {
-            if let rawMedia = dictionary["media"] as? [[String: Any]] {
-                return rawMedia.prefix(20).compactMap(media(from:))
-            }
-            guard let urls = dictionary["media_urls"] as? [String] else {
-                return []
-            }
-            return urls.prefix(20).compactMap { raw in
-                guard let url = URL(string: raw) else { return nil }
-                return Media(symbolName: "photo", hex: 0x0085FF, url: url)
-            }
-        }()
+        let media: [Media] = (dictionary["media"] as? [[String: Any]])?
+            .prefix(20)
+            .compactMap(media(from:)) ?? []
 
         let quoted = quotedSkeet(from: dictionary["quoted_skeet"])
         let replyContext = quotedSkeet(from: dictionary["reply_context"])
-
-        let communityNote: CommunityNote? = {
-            guard let noteDictionary = dictionary["community_note"] as? [String: Any],
-                  let text = string(noteDictionary["text"]),
-                  !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-                return nil
-            }
-            return CommunityNote(
-                id: string(noteDictionary["id"]) ?? "",
-                text: text
-            )
-        }()
-
-        let poll: SkeetPollInfo? = {
-            guard let pollDictionary = dictionary["poll"] as? [String: Any] else {
-                return nil
-            }
-            return pollInfo(from: pollDictionary)
-        }()
-
-        let editableUntil: Date? = {
-            let milliseconds = int(dictionary["editable_until_ms"])
-            guard milliseconds > 0 else { return nil }
-            return Date(timeIntervalSince1970: Double(milliseconds) / 1_000)
-        }()
 
         return Skeet(
             id: id,
@@ -4996,18 +4938,13 @@ enum LiveMapper {
             isBookmarked: bool(dictionary["is_bookmarked"]),
             isReskeet: bool(dictionary["is_reskeet"]),
             media: media,
-            poll: poll,
             quotedSkeet: quoted,
             replyContext: replyContext,
-            communityNote: communityNote,
             languageCode: string(dictionary["lang"]),
             linkFacets: linkFacets(from: dictionary["link_facets"]),
             replyToID: string(dictionary["reply_to_id"]),
             replyToHandle: string(dictionary["reply_to_handle"]),
             isSensitive: bool(dictionary["is_sensitive"]),
-            isEditEligible: bool(dictionary["is_edit_eligible"]),
-            editableUntil: editableUntil,
-            editsRemaining: int(dictionary["edits_remaining"]),
             isBlocked: bool(dictionary["is_blocked"])
         )
     }
@@ -5040,50 +4977,9 @@ enum LiveMapper {
         )
     }
 
-    static func pollInfo(from dictionary: [String: Any]) -> SkeetPollInfo? {
-        guard let rawChoices = dictionary["choices"] as? [[String: Any]] else {
-            return nil
-        }
-        let choices = rawChoices.compactMap { choice -> SkeetPollChoice? in
-            let label = string(choice["label"]) ?? ""
-            guard !label.isEmpty else { return nil }
-            return SkeetPollChoice(
-                number: string(choice["number"]) ?? "",
-                label: label,
-                count: int(choice["count"])
-            )
-        }
-        guard choices.count >= 2 else { return nil }
-
-        let selected = string(dictionary["selected_choice"])?
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-
-        return SkeetPollInfo(
-            id: string(dictionary["id"]) ?? "",
-            name: string(dictionary["name"]) ?? "",
-            choices: choices,
-            durationMinutes: int(dictionary["duration_minutes"]),
-            endDate: optionalDate(from: string(dictionary["end_datetime_utc"])),
-            lastUpdated: optionalDate(
-                from: string(dictionary["last_updated_datetime_utc"])
-            ),
-            selectedChoice: (selected?.isEmpty == false) ? selected : nil,
-            countsAreFinal: bool(dictionary["counts_are_final"])
-        )
-    }
-
-    static func updatedPoll(from result: Any) -> SkeetPollInfo? {
-        guard let dictionary = result as? [String: Any],
-              let pollDictionary = dictionary["poll"] as? [String: Any] else {
-            return nil
-        }
-        return pollInfo(from: pollDictionary)
-    }
-
     static func normalizedAvatarURL(_ raw: String?) -> URL? {
         guard var value = raw, !value.isEmpty else { return nil }
         value = value.replacingOccurrences(of: "http://", with: "https://")
-        value = value.replacingOccurrences(of: "_normal.", with: "_400x400.")
         return URL(string: value)
     }
 

@@ -7,7 +7,6 @@ struct ComposeSessionState: Codable {
     var windowFrame: CGRect
     var text: String
     var attachments: [DraftAttachment]
-    var poll: SkeetPoll?
     var replyToSkeet: Skeet?
     var replyToID: String?
     var replyToHandle: String?
@@ -15,7 +14,6 @@ struct ComposeSessionState: Codable {
     var quoteSkeet: Skeet?
     var quoteURL: String?
     var quoteDisplay: QuotedSkeet?
-    var editingSkeet: Skeet?
     var draftID: UUID?
     var draftCreatedAt: Date?
 }

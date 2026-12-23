@@ -749,63 +749,6 @@ enum SkeetText {
     }
 }
 
-struct SkeetPoll: Codable, Hashable, Sendable {
-    var choices: [String]
-    var durationMinutes: Int
-
-    var normalizedChoices: [String] {
-        choices
-            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .filter { !$0.isEmpty }
-    }
-}
-
-struct CommunityNote: Hashable, Codable, Sendable {
-    let id: String
-    let text: String
-}
-
-struct SkeetPollChoice: Identifiable, Hashable, Codable, Sendable {
-    let number: String
-    let label: String
-    var count: Int
-
-    var id: String { "\(number)-\(label)" }
-}
-
-struct SkeetPollInfo: Hashable, Codable, Sendable {
-    let id: String
-    let name: String
-    var choices: [SkeetPollChoice]
-    let durationMinutes: Int
-    let endDate: Date?
-    let lastUpdated: Date?
-    var selectedChoice: String?
-    var countsAreFinal: Bool
-
-    var totalVotes: Int {
-        choices.reduce(0) { $0 + max(0, $1.count) }
-    }
-
-    var hasEnded: Bool {
-        if countsAreFinal { return true }
-        guard let endDate else { return false }
-        return endDate <= Date()
-    }
-
-    func percentage(for choice: SkeetPollChoice) -> Double {
-        let total = totalVotes
-        guard total > 0 else { return 0 }
-        return Double(max(0, choice.count)) / Double(total)
-    }
-
-    func isSelected(_ choice: SkeetPollChoice) -> Bool {
-        guard let selectedChoice else { return false }
-        return selectedChoice == choice.number
-            || selectedChoice == choice.label
-    }
-}
-
 struct Skeet: Identifiable, Hashable, Codable, Sendable {
     let id: String
     let statusID: String
@@ -823,21 +766,16 @@ struct Skeet: Identifiable, Hashable, Codable, Sendable {
     var isBookmarked: Bool
     let isReskeet: Bool
     let media: [Media]
-    var poll: SkeetPollInfo?
     let quotedSkeet: QuotedSkeet?
     /// The skeet this status replies to, used by profile Replies rows to show
     /// the parent.
     var replyContext: QuotedSkeet?
-    let communityNote: CommunityNote?
     let languageCode: String?
     let linkFacets: [SkeetLinkFacet]
     let replyToID: String?
     let replyToHandle: String?
     let linkURL: URL?
     let isSensitive: Bool
-    let isEditEligible: Bool
-    let editableUntil: Date?
-    let editsRemaining: Int
     /// True when Bluesky returned a blocked placeholder for this skeet. A
     /// saved copy can still supply the content and author.
     var isBlocked: Bool
@@ -861,19 +799,14 @@ struct Skeet: Identifiable, Hashable, Codable, Sendable {
         isBookmarked: Bool = false,
         isReskeet: Bool = false,
         media: [Media] = [],
-        poll: SkeetPollInfo? = nil,
         quotedSkeet: QuotedSkeet? = nil,
         replyContext: QuotedSkeet? = nil,
-        communityNote: CommunityNote? = nil,
         languageCode: String? = nil,
         linkFacets: [SkeetLinkFacet] = [],
         replyToID: String? = nil,
         replyToHandle: String? = nil,
         linkURL: URL? = nil,
         isSensitive: Bool = false,
-        isEditEligible: Bool = false,
-        editableUntil: Date? = nil,
-        editsRemaining: Int = 0,
         isBlocked: Bool = false,
         deletedAt: Date? = nil,
         deletedReason: String? = nil
@@ -893,19 +826,14 @@ struct Skeet: Identifiable, Hashable, Codable, Sendable {
         self.isBookmarked = isBookmarked
         self.isReskeet = isReskeet
         self.media = media
-        self.poll = poll
         self.quotedSkeet = quotedSkeet
         self.replyContext = replyContext
-        self.communityNote = communityNote
         self.languageCode = languageCode
         self.linkFacets = linkFacets
         self.replyToID = replyToID
         self.replyToHandle = replyToHandle
         self.linkURL = linkURL
         self.isSensitive = isSensitive
-        self.isEditEligible = isEditEligible
-        self.editableUntil = editableUntil
-        self.editsRemaining = editsRemaining
         self.isBlocked = isBlocked
         self.deletedAt = deletedAt
         self.deletedReason = deletedReason
@@ -927,19 +855,14 @@ struct Skeet: Identifiable, Hashable, Codable, Sendable {
         case isBookmarked
         case isReskeet
         case media
-        case poll
         case quotedSkeet
         case replyContext
-        case communityNote
         case languageCode
         case linkFacets
         case replyToID
         case replyToHandle
         case linkURL
         case isSensitive
-        case isEditEligible
-        case editableUntil
-        case editsRemaining
         case isBlocked
         case deletedAt
         case deletedReason
@@ -963,19 +886,14 @@ struct Skeet: Identifiable, Hashable, Codable, Sendable {
         let isBookmarked = try c.decodeIfPresent(Bool.self, forKey: .isBookmarked) ?? false
         let isReskeet = try c.decodeIfPresent(Bool.self, forKey: .isReskeet) ?? false
         let media = try c.decodeIfPresent([Media].self, forKey: .media) ?? []
-        let poll = try c.decodeIfPresent(SkeetPollInfo.self, forKey: .poll)
         let quotedSkeet = try c.decodeIfPresent(QuotedSkeet.self, forKey: .quotedSkeet)
         let replyContext = try c.decodeIfPresent(QuotedSkeet.self, forKey: .replyContext)
-        let communityNote = try c.decodeIfPresent(CommunityNote.self, forKey: .communityNote)
         let languageCode = try c.decodeIfPresent(String.self, forKey: .languageCode)
         let linkFacets = try c.decodeIfPresent([SkeetLinkFacet].self, forKey: .linkFacets) ?? []
         let replyToID = try c.decodeIfPresent(String.self, forKey: .replyToID)
         let replyToHandle = try c.decodeIfPresent(String.self, forKey: .replyToHandle)
         let linkURL = try c.decodeIfPresent(URL.self, forKey: .linkURL)
         let isSensitive = try c.decodeIfPresent(Bool.self, forKey: .isSensitive) ?? false
-        let isEditEligible = try c.decodeIfPresent(Bool.self, forKey: .isEditEligible) ?? false
-        let editableUntil = try c.decodeIfPresent(Date.self, forKey: .editableUntil)
-        let editsRemaining = try c.decodeIfPresent(Int.self, forKey: .editsRemaining) ?? 0
         let isBlocked = try c.decodeIfPresent(Bool.self, forKey: .isBlocked) ?? false
         let deletedAt = try c.decodeIfPresent(Date.self, forKey: .deletedAt)
         let deletedReason = try c.decodeIfPresent(String.self, forKey: .deletedReason)
@@ -996,19 +914,14 @@ struct Skeet: Identifiable, Hashable, Codable, Sendable {
             isBookmarked: isBookmarked,
             isReskeet: isReskeet,
             media: media,
-            poll: poll,
             quotedSkeet: quotedSkeet,
             replyContext: replyContext,
-            communityNote: communityNote,
             languageCode: languageCode,
             linkFacets: linkFacets,
             replyToID: replyToID,
             replyToHandle: replyToHandle,
             linkURL: linkURL,
             isSensitive: isSensitive,
-            isEditEligible: isEditEligible,
-            editableUntil: editableUntil,
-            editsRemaining: editsRemaining,
             isBlocked: isBlocked,
             deletedAt: deletedAt,
             deletedReason: deletedReason

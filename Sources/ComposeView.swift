@@ -47,7 +47,6 @@ final class ComposeController: ObservableObject {
     let replyTo: Skeet?
     let quote: Skeet?
     let draftID: UUID?
-    let editingSkeet: Skeet?
 
     private let draftReplyToID: String?
     private let draftReplyToHandle: String?
@@ -63,7 +62,6 @@ final class ComposeController: ObservableObject {
 
     @Published var text = ""
     @Published var attachments: [ComposeAttachment] = []
-    @Published var poll: SkeetPoll?
     @Published var isSkeeting = false
     @Published var isPreparingMedia = false
     @Published var skeetingStatus: String?
@@ -78,7 +76,6 @@ final class ComposeController: ObservableObject {
         replyTo: Skeet?,
         quote: Skeet?,
         draft: SkeetDraft? = nil,
-        editing: Skeet? = nil,
         onClose: @escaping () -> Void,
         onSent: (() -> Void)? = nil
     ) {
@@ -87,7 +84,6 @@ final class ComposeController: ObservableObject {
         self.live = live
         self.replyTo = replyTo
         self.quote = quote
-        self.editingSkeet = editing
         self.draftID = draft?.id
         self.draftReplyToID = draft?.replyToID
         self.draftReplyToHandle = draft?.replyToHandle
@@ -126,39 +122,9 @@ final class ComposeController: ObservableObject {
         self.onClose = onClose
         self.onSent = onSent
 
-        if let editing {
-            text = editing.displayText
-        } else if let draft {
+        if let draft {
             text = draft.text
-            poll = draft.poll
-            var missingMedia = false
-            attachments = draft.attachments.compactMap { attachment in
-                guard let data = attachment.resolvedData() else {
-                    missingMedia = true
-                    return nil
-                }
-                let kind = attachment.resolvedKind
-                let image = kind == .video ? nil : NSImage(data: data)
-                guard kind == .video || image != nil else {
-                    missingMedia = true
-                    return nil
-                }
-                return ComposeAttachment(
-                    id: attachment.id,
-                    data: data,
-                    mimeType: attachment.mimeType,
-                    filename: attachment.filename,
-                    kind: kind,
-                    image: image,
-                    duration: attachment.durationSeconds,
-                    altText: attachment.altText ?? "",
-                    isSensitive: attachment.isSensitive == true
-                )
-            }
-            loadDraftVideoThumbnails()
-            if missingMedia {
-                showNotice("Some media in this draft is no longer available.")
-            }
+            restoreAttachments(draft.attachments, missingNotice: "Some media in this draft is no longer available.")
         }
     }
 
@@ -175,7 +141,6 @@ final class ComposeController: ObservableObject {
         self.live = live
         self.replyTo = sessionState.replyToSkeet
         self.quote = sessionState.quoteSkeet
-        self.editingSkeet = sessionState.editingSkeet
         self.draftID = sessionState.draftID
         self.draftReplyToID = sessionState.replyToID
         self.draftReplyToHandle = sessionState.replyToHandle
@@ -186,10 +151,18 @@ final class ComposeController: ObservableObject {
         self.onClose = onClose
         self.onSent = onSent
         self.text = sessionState.text
-        self.poll = sessionState.poll
 
+        restoreAttachments(
+            sessionState.attachments,
+            missingNotice: "Some media in this composer window is no longer available."
+        )
+    }
+
+    /// Rebuilds attachments saved in a draft or a restored composer window.
+    /// Files that no longer load are skipped, with a notice.
+    private func restoreAttachments(_ saved: [DraftAttachment], missingNotice: String) {
         var missingMedia = false
-        self.attachments = sessionState.attachments.compactMap { attachment in
+        attachments = saved.compactMap { attachment in
             guard let data = attachment.resolvedData() else {
                 missingMedia = true
                 return nil
@@ -214,16 +187,12 @@ final class ComposeController: ObservableObject {
         }
         loadDraftVideoThumbnails()
         if missingMedia {
-            showNotice("Some media in this composer window is no longer available.")
+            showNotice(missingNotice)
         }
     }
 
     var sessionDraftCreatedAt: Date? {
         draftCreatedAt
-    }
-
-    var isEditing: Bool {
-        editingSkeet != nil
     }
 
     var replyToID: String? {
@@ -274,14 +243,6 @@ final class ComposeController: ObservableObject {
         } ?? draftQuoteDisplay
     }
 
-    var hasUnsavedContent: Bool {
-        if let editingSkeet {
-            return trimmed != editingSkeet.displayText
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-        }
-        return hasContent
-    }
-
     var currentAccount: Account {
         store.currentAccount
     }
@@ -302,73 +263,24 @@ final class ComposeController: ObservableObject {
     }
 
     var hasContent: Bool {
-        if let editingSkeet {
-            return !trimmed.isEmpty
-                || !editingSkeet.media.isEmpty
-                || editingSkeet.poll != nil
-        }
-        return !trimmed.isEmpty || !attachments.isEmpty || poll != nil
-    }
-
-    var normalizedPoll: SkeetPoll? {
-        guard let poll else { return nil }
-        let choices = poll.normalizedChoices
-        guard !choices.isEmpty else { return nil }
-        return SkeetPoll(
-            choices: choices,
-            durationMinutes: poll.durationMinutes
-        )
-    }
-
-    var pollError: String? {
-        guard let poll else { return nil }
-        if !attachments.isEmpty {
-            return "Polls can't be combined with media."
-        }
-
-        let choices = poll.normalizedChoices
-        if choices.count < 2 {
-            return "Polls need at least 2 choices."
-        }
-        if choices.count > 4 {
-            return "Polls can have at most 4 choices."
-        }
-        if poll.choices.contains(where: {
-            $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        }) {
-            return "Fill in every poll choice."
-        }
-        if choices.contains(where: { $0.count > 25 }) {
-            return "Poll choices must be 25 characters or fewer."
-        }
-        if poll.durationMinutes < 5 || poll.durationMinutes > 10_080 {
-            return "Choose a poll duration between 5 minutes and 7 days."
-        }
-        return nil
+        !trimmed.isEmpty || !attachments.isEmpty
     }
 
     var canSkeet: Bool {
         hasContent
             && remaining >= 0
-            && pollError == nil
             && !isSkeeting
             && !isPreparingMedia
-            && (!isEditing || hasUnsavedContent)
     }
 
     var canSchedule: Bool {
-        !isEditing
-            && hasContent
+        hasContent
             && remaining >= 0
-            && pollError == nil
             && !isSkeeting
             && !isPreparingMedia
     }
 
     private var successMessage: String {
-        if isEditing {
-            return "Skeet updated"
-        }
         if replyToID != nil {
             return "Reply posted"
         }
@@ -400,11 +312,7 @@ final class ComposeController: ObservableObject {
     }
 
     func pickImage() {
-        guard !isEditing, !isPreparingMedia else { return }
-        guard poll == nil else {
-            showNotice("Polls can't be combined with media.")
-            return
-        }
+        guard !isPreparingMedia else { return }
         guard !attachments.contains(where: { $0.kind.isPlayable }) else {
             showNotice("Videos and GIFs can't be combined with photos.")
             return
@@ -429,11 +337,7 @@ final class ComposeController: ObservableObject {
     }
 
     func pickVideo() {
-        guard !isEditing, !isPreparingMedia else { return }
-        guard poll == nil else {
-            showNotice("Polls can't be combined with media.")
-            return
-        }
+        guard !isPreparingMedia else { return }
         guard attachments.isEmpty else {
             showNotice("Remove the attached media before adding a video.")
             return
@@ -476,11 +380,7 @@ final class ComposeController: ObservableObject {
             return
         }
 
-        guard !isEditing, !isPreparingMedia else { return }
-        guard poll == nil else {
-            showNotice("Polls can't be combined with media.")
-            return
-        }
+        guard !isPreparingMedia else { return }
 
         if kind == .gif {
             guard attachments.isEmpty else {
@@ -496,8 +396,7 @@ final class ComposeController: ObservableObject {
                 showNotice("GIFs must be 15 MB or smaller and readable.")
                 return
             }
-            guard !isEditing, !isPreparingMedia, poll == nil,
-                  attachments.isEmpty else { return }
+            guard !isPreparingMedia, attachments.isEmpty else { return }
             attachments.append(
                 ComposeAttachment(
                     data: data,
@@ -534,7 +433,7 @@ final class ComposeController: ObservableObject {
             showNotice("Couldn't read \(filename).")
             return
         }
-        guard !isEditing, !isPreparingMedia, poll == nil,
+        guard !isPreparingMedia,
               !attachments.contains(where: { $0.kind.isPlayable }),
               attachments.count < 4 else {
             return
@@ -552,11 +451,7 @@ final class ComposeController: ObservableObject {
     }
 
     func addVideo(from url: URL) {
-        guard !isEditing, !isPreparingMedia else { return }
-        guard poll == nil else {
-            showNotice("Polls can't be combined with media.")
-            return
-        }
+        guard !isPreparingMedia else { return }
         guard attachments.isEmpty else {
             showNotice("Remove the attached media before adding a video.")
             return
@@ -571,7 +466,7 @@ final class ComposeController: ObservableObject {
                     try await ComposeMedia.loadVideo(from: url)
                 }.value
 
-                guard !isEditing, poll == nil, attachments.isEmpty else {
+                guard attachments.isEmpty else {
                     return
                 }
                 let image = loaded.thumbnailData.flatMap(NSImage.init(data:))
@@ -594,16 +489,10 @@ final class ComposeController: ObservableObject {
 
     @discardableResult
     func addImage(data: Data, mimeType: String, filename: String) -> Bool {
-        guard !isEditing else { return false }
         guard !isPreparingMedia else {
             showNotice("Wait for the video to finish preparing.")
             return false
         }
-        guard poll == nil else {
-            showNotice("Polls can't be combined with media.")
-            return false
-        }
-
         let kind = ComposeMedia.kind(forMimeType: mimeType, filename: filename)
         guard kind != .video else {
             showNotice("Use the video button to attach a video.")
@@ -624,8 +513,7 @@ final class ComposeController: ObservableObject {
                     self.showNotice("Couldn't read \(filename).")
                     return
                 }
-                guard !self.isEditing, !self.isPreparingMedia, self.poll == nil,
-                      self.attachments.isEmpty else { return }
+                guard !self.isPreparingMedia, self.attachments.isEmpty else { return }
                 self.attachments.append(
                     ComposeAttachment(
                         data: data,
@@ -661,7 +549,7 @@ final class ComposeController: ObservableObject {
                 self.showNotice("Couldn't read \(filename).")
                 return
             }
-            guard !self.isEditing, !self.isPreparingMedia, self.poll == nil,
+            guard !self.isPreparingMedia,
                   !self.attachments.contains(where: { $0.kind.isPlayable }),
                   self.attachments.count < 4 else {
                 return
@@ -832,7 +720,7 @@ final class ComposeController: ObservableObject {
     }
 
     func saveDraft() {
-        guard hasUnsavedContent else { return }
+        guard hasContent else { return }
         let now = Date()
         let draft = SkeetDraft(
             id: draftID ?? UUID(),
@@ -850,7 +738,6 @@ final class ComposeController: ObservableObject {
                     durationSeconds: $0.duration
                 )
             },
-            poll: poll,
             replyToID: replyToID,
             replyToHandle: replyToHandle,
             replyToAuthorName: replyDisplay?.authorName,
@@ -891,26 +778,6 @@ final class ComposeController: ObservableObject {
         error = nil
         isSkeeting = true
 
-        if let editingSkeet {
-            skeetingStatus = "Updating…"
-            Task { @MainActor in
-                do {
-                    try await live.editSkeet(editingSkeet, text: body)
-                    skeetingStatus = nil
-                    if let onSent {
-                        onSent()
-                    } else {
-                        onClose()
-                    }
-                } catch {
-                    self.error = error.localizedDescription
-                    skeetingStatus = nil
-                    isSkeeting = false
-                }
-            }
-            return
-        }
-
         if let playable = attachments.first(where: { $0.kind.isPlayable }) {
             skeetingStatus = playable.kind == .video
                 ? "Uploading video…"
@@ -949,8 +816,7 @@ final class ComposeController: ObservableObject {
                     text: body,
                     replyTo: replyToID,
                     quoteURL: quoteURL,
-                    media: media,
-                    poll: normalizedPoll
+                    media: media
                 )
                 if let draftID {
                     DraftStore.shared.delete(draftID)
@@ -987,12 +853,7 @@ final class ComposeController: ObservableObject {
 
     @discardableResult
     func schedule(at date: Date) -> Bool {
-        guard canSchedule else {
-            if let pollError {
-                showNotice(pollError)
-            }
-            return false
-        }
+        guard canSchedule else { return false }
         guard date > Date() else {
             showNotice("Choose a time in the future.")
             return false
@@ -1015,7 +876,6 @@ final class ComposeController: ObservableObject {
                     durationSeconds: $0.duration
                 )
             },
-            poll: normalizedPoll,
             replyToID: replyToID,
             replyToHandle: replyToHandle,
             replyToAuthorName: replyDisplay?.authorName,
@@ -1067,30 +927,21 @@ struct ComposeView: View {
         VStack(spacing: 0) {
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
-                if controller.isEditing {
-                    Label("Editing your Skeet", systemImage: "pencil")
-                        .font(Theme.inter(12, weight: .semibold))
-                        .foregroundColor(Theme.textSecondary)
-                }
-
-                if !controller.isEditing,
-                   controller.replyDisplay != nil || controller.replyToHandle != nil {
+                if controller.replyDisplay != nil || controller.replyToHandle != nil {
                     composeReplySection
                 } else {
                     composerInputRow(connectsToPrevious: false)
                 }
 
-                if !controller.isEditing {
-                    if !controller.attachments.isEmpty {
-                        attachmentStrip
-                        if controller.isSkeeting, let progress = live.videoUploadProgress {
-                            videoUploadProgressView(progress)
-                        }
+                if !controller.attachments.isEmpty {
+                    attachmentStrip
+                    if controller.isSkeeting, let progress = live.videoUploadProgress {
+                        videoUploadProgressView(progress)
                     }
+                }
 
-                    if let quote = controller.quoteDisplay {
-                        QuotedSkeetView(quoted: quote)
-                    }
+                if let quote = controller.quoteDisplay {
+                    QuotedSkeetView(quoted: quote)
                 }
 
                 if let error = controller.error {
@@ -1163,7 +1014,7 @@ struct ComposeView: View {
 
     @ViewBuilder
     private var scheduleSlot: some View {
-        if !controller.isEditing, let scheduledAt = controller.pendingScheduledAt {
+        if let scheduledAt = controller.pendingScheduledAt {
             HStack(spacing: 4) {
                 Image(systemName: "calendar.badge.clock")
                     .font(.system(size: 10, weight: .semibold))
@@ -1592,31 +1443,29 @@ struct ComposeView: View {
 
     private var composeStatusBar: some View {
         HStack(spacing: 12) {
-            if !controller.isEditing {
-                Button {
-                    controller.pickImage()
-                } label: {
-                    Image(systemName: "photo")
-                        .font(.system(size: 14, weight: .semibold))
-                        .frame(width: 28, height: 28)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .disabled(controller.isPreparingMedia)
-                .help("Add photos")
-
-                Button {
-                    controller.pickVideo()
-                } label: {
-                    Image(systemName: "film")
-                        .font(.system(size: 14, weight: .semibold))
-                        .frame(width: 28, height: 28)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .disabled(controller.isPreparingMedia)
-                .help("Add a video")
+            Button {
+                controller.pickImage()
+            } label: {
+                Image(systemName: "photo")
+                    .font(.system(size: 14, weight: .semibold))
+                    .frame(width: 28, height: 28)
+                    .contentShape(Rectangle())
             }
+            .buttonStyle(.plain)
+            .disabled(controller.isPreparingMedia)
+            .help("Add photos")
+
+            Button {
+                controller.pickVideo()
+            } label: {
+                Image(systemName: "film")
+                    .font(.system(size: 14, weight: .semibold))
+                    .frame(width: 28, height: 28)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(controller.isPreparingMedia)
+            .help("Add a video")
 
             Button {
                 cursorLocation = controller.insertMention(at: cursorLocation)
@@ -1631,24 +1480,22 @@ struct ComposeView: View {
             .buttonStyle(.plain)
             .help("Mention someone")
 
-            if !controller.isEditing {
-                Button {
-                    showSchedulePopover = true
-                } label: {
-                    Image(systemName: "calendar.badge.clock")
-                        .font(.system(size: 14, weight: .semibold))
-                        .frame(width: 28, height: 28)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .disabled(controller.isPreparingMedia)
-                .help("Schedule Skeet")
-                .popover(isPresented: $showSchedulePopover, arrowEdge: .bottom) {
-                    ScheduleWindowView(
-                        controller: controller,
-                        onScheduled: { showSchedulePopover = false }
-                    )
-                }
+            Button {
+                showSchedulePopover = true
+            } label: {
+                Image(systemName: "calendar.badge.clock")
+                    .font(.system(size: 14, weight: .semibold))
+                    .frame(width: 28, height: 28)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(controller.isPreparingMedia)
+            .help("Schedule Skeet")
+            .popover(isPresented: $showSchedulePopover, arrowEdge: .bottom) {
+                ScheduleWindowView(
+                    controller: controller,
+                    onScheduled: { showSchedulePopover = false }
+                )
             }
 
             if let notice = controller.notice {
@@ -2007,7 +1854,7 @@ struct ComposeTitlebarButton: View {
     @ObservedObject var controller: ComposeController
 
     private var isPendingSchedule: Bool {
-        controller.pendingScheduledAt != nil && !controller.isEditing
+        controller.pendingScheduledAt != nil
     }
 
     private var canSubmit: Bool {
@@ -2015,7 +1862,6 @@ struct ComposeTitlebarButton: View {
     }
 
     private var label: String {
-        if controller.isEditing { return "Update" }
         if isPendingSchedule { return "Schedule" }
         return "Skeet"
     }

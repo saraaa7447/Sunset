@@ -5,7 +5,6 @@ struct ScheduledSkeet: Identifiable, Codable, Hashable {
     let accountHandle: String
     var text: String
     var attachments: [DraftAttachment]
-    var poll: SkeetPoll?
     var replyToID: String?
     var replyToHandle: String?
     var replyToAuthorName: String? = nil
@@ -32,9 +31,6 @@ struct ScheduledSkeet: Identifiable, Codable, Hashable {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         if !trimmed.isEmpty {
             return trimmed
-        }
-        if poll != nil {
-            return "Poll"
         }
         guard !attachments.isEmpty else {
             return "Scheduled Skeet"

@@ -80,21 +80,18 @@ struct SkeetDetailView: View {
                 seen.insert(parentID)
                 cursor = display
             }
-            DebugLog.write("ancestorChain fetched count=\(chain.count) ids=\(chain.map { $0.id })")
             return chain.reversed()
         }
 
         var chain: [Skeet] = []
         var seen: Set<String> = [currentID]
         var cursor: Skeet = current
-        DebugLog.write("ancestorChain start current.id=\(current.id) statusID=\(current.statusID) replyToID=\(current.replyToID ?? "nil") replyContext=\(current.replyContext?.statusID ?? "nil")")
 
-        for step in 0..<detailAncestorLimit {
+        for _ in 0..<detailAncestorLimit {
             if let rawParentID = cursor.replyToID, !rawParentID.isEmpty {
                 let parentID = AppStore.canonicalSkeetID(rawParentID)
                 if !seen.contains(parentID) {
                     if let parent = store.skeet(withID: parentID) {
-                        DebugLog.write("ancestorChain step=\(step) found parent by replyToID id=\(parent.id) replyToID=\(parent.replyToID ?? "nil") ctx=\(parent.replyContext?.statusID ?? "nil")")
                         chain.append(parent)
                         seen.insert(parentID)
                         cursor = parent
@@ -106,10 +103,7 @@ struct SkeetDetailView: View {
                        let placeholder = context.placeholderSkeet(
                            account: store.profileAccount(for: context.authorHandle)
                        ) {
-                        DebugLog.write("ancestorChain step=\(step) placeholder from replyToID/context match parentID=\(parentID)")
                         chain.append(placeholder)
-                    } else {
-                        DebugLog.write("ancestorChain step=\(step) MISS replyToID parentID=\(parentID) cursor=\(cursor.id) cursorCtx=\(cursor.replyContext?.statusID ?? "nil")")
                     }
                     break
                 }
@@ -121,7 +115,6 @@ struct SkeetDetailView: View {
                 let id = AppStore.canonicalSkeetID(rawID)
                 if !seen.contains(id) {
                     if let parent = store.skeet(withID: id) {
-                        DebugLog.write("ancestorChain step=\(step) found parent by context id=\(parent.id) replyToID=\(parent.replyToID ?? "nil") ctx=\(parent.replyContext?.statusID ?? "nil")")
                         chain.append(parent)
                         seen.insert(id)
                         cursor = parent
@@ -131,20 +124,15 @@ struct SkeetDetailView: View {
                     if let placeholder = context.placeholderSkeet(
                         account: store.profileAccount(for: context.authorHandle)
                     ) {
-                        DebugLog.write("ancestorChain step=\(step) placeholder from context id=\(id)")
                         chain.append(placeholder)
-                    } else {
-                        DebugLog.write("ancestorChain step=\(step) MISS context id=\(id)")
                     }
                     break
                 }
             }
 
-            DebugLog.write("ancestorChain step=\(step) no parent cursor=\(cursor.id)")
             break
         }
 
-        DebugLog.write("ancestorChain result count=\(chain.count) ids=\(chain.map { $0.id })")
         return chain.reversed()
     }
 
@@ -203,10 +191,6 @@ struct SkeetDetailView: View {
     var body: some View {
         let replyList = threadedReplies
         let loadedReplyCount = replies.count
-        // The action row gets its count from Bluesky. When a reply request is
-        // still running (or a cached thread was trimmed) showing the loaded
-        // list's zero makes a healthy thread look empty.
-        let replyCount = max(loadedReplyCount, current.replyCount)
 
         return VStack(spacing: 0) {
             BackButtonRow { model.goBack() }
@@ -430,9 +414,6 @@ struct SkeetDetailView: View {
                 }
             }
 
-            if current.poll != nil {
-                SkeetPollView(skeet: current)
-            }
 
             if !current.media.isEmpty {
                 MediaCarouselView(
@@ -453,10 +434,6 @@ struct SkeetDetailView: View {
                         account: store.profileAccount(for: quoted.authorHandle)
                     )
                 }
-            }
-
-            if let note = current.communityNote {
-                CommunityNoteView(note: note)
             }
 
             HStack(spacing: 8) {

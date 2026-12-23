@@ -220,10 +220,6 @@ private struct DraftRow: View {
                                 Text("·")
                                 Text(media)
                             }
-                            if draft.poll != nil {
-                                Text("·")
-                                Text("Poll")
-                            }
                         }
                         .font(Theme.inter(12))
                         .foregroundColor(Theme.textSecondary)

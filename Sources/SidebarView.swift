@@ -101,8 +101,11 @@ private struct SidebarHeader: View {
                 AccountSwitcherView(onClose: { showAccountSwitcher = false })
                     .environmentObject(store)
                     .environmentObject(model)
+                    .environment(\.unobservedModel, model)
                     .environmentObject(live)
+                    .environment(\.unobservedLive, live)
                     .environmentObject(windows)
+                    .environment(\.unobservedWindows, windows)
             }
 
         }

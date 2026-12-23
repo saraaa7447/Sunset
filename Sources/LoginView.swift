@@ -96,6 +96,16 @@ struct LoginView: View {
                 .disabled(!canSubmit)
                 .padding(.top, 12)
 
+                if live.canRetrySavedSession, !live.isLoggingIn {
+                    Button("Reconnect to saved session") {
+                        Task { await live.retrySavedSession() }
+                    }
+                    .buttonStyle(.plain)
+                    .font(Theme.inter(12, weight: .semibold))
+                    .foregroundColor(Theme.accent)
+                    .frame(maxWidth: .infinity, alignment: .center)
+                }
+
                 if live.loginError != nil, !live.isLoggingIn {
                     Button("Retry") {
                         live.prepareLoginRetry()

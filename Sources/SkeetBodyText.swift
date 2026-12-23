@@ -52,10 +52,51 @@ enum SkeetTextLink {
         from text: String,
         linkFacets: [SkeetLinkFacet] = []
     ) -> AttributedString {
+        // Styling runs three regex passes. Rows are rebuilt while scrolling
+        // and on refresh, so reuse the result for the same text and facets.
+        let key = StyledTextKey(text: text, linkFacets: linkFacets)
+        if let cached = styledTextCache.object(forKey: key) {
+            return cached.value
+        }
         var attributed = AttributedString(text)
         applyLinks(to: &attributed, in: text, linkFacets: linkFacets)
+        styledTextCache.setObject(StyledTextValue(attributed), forKey: key)
         return attributed
     }
+
+    private final class StyledTextKey: NSObject {
+        let text: String
+        let linkFacets: [SkeetLinkFacet]
+
+        init(text: String, linkFacets: [SkeetLinkFacet]) {
+            self.text = text
+            self.linkFacets = linkFacets
+        }
+
+        override var hash: Int {
+            var hasher = Hasher()
+            hasher.combine(text)
+            hasher.combine(linkFacets)
+            return hasher.finalize()
+        }
+
+        override func isEqual(_ object: Any?) -> Bool {
+            guard let other = object as? StyledTextKey else { return false }
+            return text == other.text && linkFacets == other.linkFacets
+        }
+    }
+
+    private final class StyledTextValue {
+        let value: AttributedString
+        init(_ value: AttributedString) { self.value = value }
+    }
+
+    /// NSCache is thread-safe and drops entries under memory pressure.
+    private static let styledTextCache: NSCache<StyledTextKey, StyledTextValue> = {
+        let cache = NSCache<StyledTextKey, StyledTextValue>()
+        cache.countLimit = 2_000
+        return cache
+    }()
 
     private static let urlRegex = try? NSRegularExpression(
         pattern: #"(?i)\b((?:https?://|www\.)[^\s<>"']+)"#

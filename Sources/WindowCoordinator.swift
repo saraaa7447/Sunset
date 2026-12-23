@@ -125,7 +125,6 @@ final class WindowCoordinator: NSObject, ObservableObject, NSWindowDelegate {
                 windowFrame: session.window.frame,
                 text: controller.text,
                 attachments: attachments,
-                poll: controller.poll,
                 replyToSkeet: controller.replyTo,
                 replyToID: controller.replyToID,
                 replyToHandle: controller.replyToHandle,
@@ -133,7 +132,6 @@ final class WindowCoordinator: NSObject, ObservableObject, NSWindowDelegate {
                 quoteSkeet: controller.quote,
                 quoteURL: controller.quoteURL,
                 quoteDisplay: controller.quoteDisplay,
-                editingSkeet: controller.editingSkeet,
                 draftID: controller.draftID,
                 draftCreatedAt: controller.sessionDraftCreatedAt
             )
@@ -239,9 +237,7 @@ final class WindowCoordinator: NSObject, ObservableObject, NSWindowDelegate {
         guard composeSessions[state.id] == nil else { return }
 
         let title: String
-        if state.editingSkeet != nil {
-            title = "Edit Skeet"
-        } else if state.replyToSkeet != nil || state.replyToHandle != nil || state.replyToID != nil {
+        if state.replyToSkeet != nil || state.replyToHandle != nil || state.replyToID != nil {
             title = "Reply"
         } else if state.quoteSkeet != nil || state.quoteURL != nil {
             title = "Quote Skeet"
@@ -267,13 +263,16 @@ final class WindowCoordinator: NSObject, ObservableObject, NSWindowDelegate {
             ComposeView(controller: controller)
                 .environmentObject(store)
                 .environmentObject(sessionModel)
+                .environment(\.unobservedModel, sessionModel)
                 .environmentObject(live)
+                .environment(\.unobservedLive, live)
                 .environmentObject(self)
+                .environment(\.unobservedWindows, self)
         }
 
         let hosting = ComposeHostingView(rootView: view)
         hosting.onPaste = { [weak controller] in
-            guard let controller, !controller.isEditing else { return false }
+            guard let controller else { return false }
             return controller.handleGeneralPasteboard()
         }
         let window = NSWindow(
@@ -347,8 +346,7 @@ final class WindowCoordinator: NSObject, ObservableObject, NSWindowDelegate {
     func openCompose(
         replyTo: Skeet? = nil,
         quote: Skeet? = nil,
-        draft: SkeetDraft? = nil,
-        editing: Skeet? = nil
+        draft: SkeetDraft? = nil
     ) {
         if let replyTo, replyTo.replyDisabled {
             model.showToast("You can’t reply to this skeet.")
@@ -357,8 +355,7 @@ final class WindowCoordinator: NSObject, ObservableObject, NSWindowDelegate {
         presentCompose(
             replyTo: replyTo,
             quote: quote,
-            draft: draft,
-            editing: editing
+            draft: draft
         )
     }
 
@@ -386,13 +383,10 @@ final class WindowCoordinator: NSObject, ObservableObject, NSWindowDelegate {
     private func presentCompose(
         replyTo: Skeet?,
         quote: Skeet?,
-        draft: SkeetDraft?,
-        editing: Skeet? = nil
+        draft: SkeetDraft?
     ) {
         let title: String
-        if editing != nil {
-            title = "Edit Skeet"
-        } else if replyTo != nil {
+        if replyTo != nil {
             title = "Reply"
         } else if quote != nil {
             title = "Quote Skeet"
@@ -410,7 +404,6 @@ final class WindowCoordinator: NSObject, ObservableObject, NSWindowDelegate {
             replyTo: replyTo,
             quote: quote,
             draft: draft,
-            editing: editing,
             onClose: { [weak self] in
                 self?.forceCloseCompose(sessionID: sessionID)
             },
@@ -423,13 +416,16 @@ final class WindowCoordinator: NSObject, ObservableObject, NSWindowDelegate {
             ComposeView(controller: controller)
                 .environmentObject(store)
                 .environmentObject(sessionModel)
+                .environment(\.unobservedModel, sessionModel)
                 .environmentObject(live)
+                .environment(\.unobservedLive, live)
                 .environmentObject(self)
+                .environment(\.unobservedWindows, self)
         }
 
         let hosting = ComposeHostingView(rootView: view)
         hosting.onPaste = { [weak controller] in
-            guard let controller, !controller.isEditing else { return false }
+            guard let controller else { return false }
             return controller.handleGeneralPasteboard()
         }
         let window = NSWindow(
@@ -507,7 +503,7 @@ final class WindowCoordinator: NSObject, ObservableObject, NSWindowDelegate {
             return
         }
         let controller = session.controller
-        guard controller.hasUnsavedContent else {
+        guard controller.hasContent else {
             forceCloseCompose(sessionID: sessionID)
             onProceed()
             return
@@ -517,35 +513,21 @@ final class WindowCoordinator: NSObject, ObservableObject, NSWindowDelegate {
 
         let isExistingDraft = controller.draftID != nil
         let alert = NSAlert()
-        if controller.isEditing {
-            alert.messageText = "Discard changes?"
-            alert.informativeText = "Your edits will not be saved."
-            alert.addButton(withTitle: "Discard Changes")
-            alert.addButton(withTitle: "Cancel")
-        } else {
-            alert.messageText = isExistingDraft
-                ? "Save changes to this draft?"
-                : "Save this skeet as a draft?"
-            alert.informativeText = isExistingDraft
-                ? "Your changes will be kept in Drafts."
-                : "You can reopen it from Drafts."
-            alert.addButton(withTitle: isExistingDraft ? "Save" : "Save Draft")
-            alert.addButton(withTitle: isExistingDraft ? "Discard Changes" : "Discard")
-            alert.addButton(withTitle: "Cancel")
-        }
+        alert.messageText = isExistingDraft
+            ? "Save changes to this draft?"
+            : "Save this skeet as a draft?"
+        alert.informativeText = isExistingDraft
+            ? "Your changes will be kept in Drafts."
+            : "You can reopen it from Drafts."
+        alert.addButton(withTitle: isExistingDraft ? "Save" : "Save Draft")
+        alert.addButton(withTitle: isExistingDraft ? "Discard Changes" : "Discard")
+        alert.addButton(withTitle: "Cancel")
         session.window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
         alert.beginSheetModal(for: session.window) { [weak self] response in
             Task { @MainActor in
                 guard let self else { return }
                 session.isConfirmingClose = false
-                if controller.isEditing {
-                    if response == .alertFirstButtonReturn {
-                        self.forceCloseCompose(sessionID: sessionID)
-                        onProceed()
-                    }
-                    return
-                }
                 switch response {
                 case .alertFirstButtonReturn:
                     controller.saveDraft()
@@ -582,7 +564,9 @@ final class WindowCoordinator: NSObject, ObservableObject, NSWindowDelegate {
             DirectMessageView(controller: controller)
                 .environmentObject(store)
                 .environmentObject(model)
+                .environment(\.unobservedModel, model)
                 .environmentObject(live)
+                .environment(\.unobservedLive, live)
         }
 
         let hosting = NSHostingView(rootView: view)
@@ -649,7 +633,9 @@ final class WindowCoordinator: NSObject, ObservableObject, NSWindowDelegate {
             )
                 .environmentObject(store)
                 .environmentObject(model)
+                .environment(\.unobservedModel, model)
                 .environmentObject(self)
+                .environment(\.unobservedWindows, self)
         }
 
         let hosting = NSHostingView(rootView: view)
@@ -762,6 +748,7 @@ final class WindowCoordinator: NSObject, ObservableObject, NSWindowDelegate {
         let view = ThemeRefresh {
             MuteFiltersView()
                 .environmentObject(model)
+                .environment(\.unobservedModel, model)
         }
 
         let window = makeAuxiliaryWindow(
@@ -809,9 +796,12 @@ final class WindowCoordinator: NSObject, ObservableObject, NSWindowDelegate {
             }
                 .environmentObject(store)
                 .environmentObject(model)
+                .environment(\.unobservedModel, model)
                 .environmentObject(live)
+                .environment(\.unobservedLive, live)
                 .environmentObject(systemNotifications)
                 .environmentObject(self)
+                .environment(\.unobservedWindows, self)
         }
 
         let window = NSWindow(
@@ -890,8 +880,11 @@ final class WindowCoordinator: NSObject, ObservableObject, NSWindowDelegate {
             ConversationView(conversation: conversation)
             .environmentObject(store)
             .environmentObject(model)
+            .environment(\.unobservedModel, model)
             .environmentObject(live)
+            .environment(\.unobservedLive, live)
             .environmentObject(self)
+            .environment(\.unobservedWindows, self)
         }
 
         let window = makeAuxiliaryWindow(
@@ -955,8 +948,11 @@ final class WindowCoordinator: NSObject, ObservableObject, NSWindowDelegate {
             )
             .environmentObject(store)
             .environmentObject(model)
+            .environment(\.unobservedModel, model)
             .environmentObject(live)
+            .environment(\.unobservedLive, live)
             .environmentObject(self)
+            .environment(\.unobservedWindows, self)
         }
 
         let window = makeAuxiliaryWindow(
@@ -996,8 +992,11 @@ final class WindowCoordinator: NSObject, ObservableObject, NSWindowDelegate {
             SkeetActivityView(skeetID: skeetID, live: live)
                 .environmentObject(store)
                 .environmentObject(model)
+                .environment(\.unobservedModel, model)
                 .environmentObject(live)
+                .environment(\.unobservedLive, live)
                 .environmentObject(self)
+                .environment(\.unobservedWindows, self)
         }
 
         let window = makeAuxiliaryWindow(
@@ -1031,8 +1030,11 @@ final class WindowCoordinator: NSObject, ObservableObject, NSWindowDelegate {
             NotificationGroupView(item: item)
                 .environmentObject(store)
                 .environmentObject(model)
+                .environment(\.unobservedModel, model)
                 .environmentObject(live)
+                .environment(\.unobservedLive, live)
                 .environmentObject(self)
+                .environment(\.unobservedWindows, self)
         }
 
         let window = makeAuxiliaryWindow(
@@ -1068,8 +1070,11 @@ final class WindowCoordinator: NSObject, ObservableObject, NSWindowDelegate {
             UserListsView(account: account)
                 .environmentObject(store)
                 .environmentObject(model)
+                .environment(\.unobservedModel, model)
                 .environmentObject(live)
+                .environment(\.unobservedLive, live)
                 .environmentObject(self)
+                .environment(\.unobservedWindows, self)
         }
         let window = makeAuxiliaryWindow(
             title: title,
@@ -1095,8 +1100,11 @@ final class WindowCoordinator: NSObject, ObservableObject, NSWindowDelegate {
             AddToListView(account: account)
                 .environmentObject(store)
                 .environmentObject(model)
+                .environment(\.unobservedModel, model)
                 .environmentObject(live)
+                .environment(\.unobservedLive, live)
                 .environmentObject(self)
+                .environment(\.unobservedWindows, self)
         }
         let window = makeAuxiliaryWindow(
             title: title,
@@ -1201,8 +1209,11 @@ final class WindowCoordinator: NSObject, ObservableObject, NSWindowDelegate {
             )
             .environmentObject(store)
             .environmentObject(model)
+            .environment(\.unobservedModel, model)
             .environmentObject(live)
+            .environment(\.unobservedLive, live)
             .environmentObject(self)
+            .environment(\.unobservedWindows, self)
             .handleSkeetProfileLinks(model: model)
         }
 
@@ -1354,7 +1365,7 @@ final class WindowCoordinator: NSObject, ObservableObject, NSWindowDelegate {
             if session.isForceClosing {
                 return true
             }
-            guard session.controller.hasUnsavedContent,
+            guard session.controller.hasContent,
                   !session.controller.isSkeeting else {
                 return true
             }
@@ -1458,7 +1469,9 @@ private final class ComposeToolbarDelegate: NSObject, NSToolbarDelegate {
         let actions = ThemeRefresh {
             ComposeTitlebarActions(controller: controller)
                 .environmentObject(model)
+                .environment(\.unobservedModel, model)
                 .environmentObject(windows)
+                .environment(\.unobservedWindows, windows)
         }
         let hosting = NSHostingView(rootView: actions)
         hosting.frame = NSRect(x: 0, y: 0, width: 220, height: 28)

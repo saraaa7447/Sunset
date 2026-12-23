@@ -45,16 +45,9 @@ struct SkeetScreenshotView: View {
                 mediaGrid
             }
 
-            if let poll = skeet.poll {
-                ScreenshotPollView(poll: poll, palette: palette)
-            }
 
             if let quoted = skeet.quotedSkeet {
                 quotedView(quoted)
-            }
-
-            if let note = skeet.communityNote {
-                communityNoteView(note)
             }
 
             footer
@@ -318,29 +311,6 @@ struct SkeetScreenshotView: View {
         }
     }
 
-    private func communityNoteView(_ note: CommunityNote) -> some View {
-        VStack(alignment: .leading, spacing: 5) {
-            Text("Readers added context")
-                .font(Theme.inter(14, weight: .bold))
-                .foregroundColor(palette.primary)
-
-            Text(note.text)
-                .font(Theme.inter(14))
-                .foregroundColor(palette.primary)
-                .fixedSize(horizontal: false, vertical: true)
-        }
-        .padding(12)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .fill(palette.mutedFill)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .stroke(palette.border, lineWidth: 1)
-        )
-    }
-
     private var footer: some View {
         VStack(alignment: .leading, spacing: 8) {
             Rectangle()
@@ -470,66 +440,6 @@ private struct ScreenshotMediaTile: View {
     }
 }
 
-private struct ScreenshotPollView: View {
-    let poll: SkeetPollInfo
-    let palette: SkeetScreenshotPalette
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            ForEach(poll.choices) { choice in
-                let percentage = poll.percentage(for: choice)
-
-                ZStack(alignment: .leading) {
-                    RoundedRectangle(cornerRadius: 9, style: .continuous)
-                        .fill(palette.primary.opacity(0.06))
-
-                    GeometryReader { geometry in
-                        RoundedRectangle(cornerRadius: 9, style: .continuous)
-                            .fill(Theme.accent.opacity(0.18))
-                            .frame(width: max(0, geometry.size.width * percentage))
-                    }
-
-                    HStack(spacing: 8) {
-                        Text(choice.label)
-                            .font(Theme.inter(15, weight: .semibold))
-                            .foregroundColor(palette.primary)
-                            .lineLimit(1)
-
-                        Spacer(minLength: 8)
-
-                        Text("\(Int((percentage * 100).rounded()))%")
-                            .font(Theme.inter(14, weight: .semibold))
-                            .foregroundColor(palette.secondary)
-                    }
-                    .padding(.horizontal, 12)
-                }
-                .frame(height: 38)
-            }
-
-            HStack(spacing: 6) {
-                Text("\(formatCount(poll.totalVotes)) votes")
-                Text("·")
-                Text(poll.hasEnded ? "Final results" : pollEndsText)
-            }
-            .font(Theme.inter(13))
-            .foregroundColor(palette.secondary)
-        }
-        .padding(12)
-        .background(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .fill(palette.mutedFill)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .stroke(palette.border, lineWidth: 1)
-        )
-    }
-
-    private var pollEndsText: String {
-        guard let endDate = poll.endDate else { return "Open" }
-        return "Ends \(fullRelativeDate(from: endDate))"
-    }
-}
 
 struct SkeetScreenshotPalette {
     let isDark: Bool

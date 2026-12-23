@@ -16,6 +16,12 @@ enum BridgeError: LocalizedError {
         return code
     }
 
+    /// True only when the service rejected the saved session. Network errors,
+    /// timeouts, and a stopped bridge are transient and must keep the session.
+    var isAuthInvalid: Bool {
+        errorCode == "auth_invalid"
+    }
+
     var errorDescription: String? {
         switch self {
         case .notRunning:
@@ -41,24 +47,44 @@ enum BridgeError: LocalizedError {
 
 /// Small JSON-lines client for the bundled `bridge.py` helper. It runs in a
 /// separate process so an atproto crash can't bring down the UI.
+///
+/// Locking note: every critical section is a small synchronous method using
+/// explicit `lock()`/`unlock()`. Closure-based locking (`NSLock.withLock`,
+/// or a generic helper) inside async methods hung in Swift 5.10 debug
+/// builds, so don't convert these to closures.
 final class PythonBridge: @unchecked Sendable {
-    private var process: Process?
-    private var stdinPipe: Pipe?
-    private var stdoutPipe: Pipe?
-    private var stderrPipe: Pipe?
+    /// One launched helper. Swapped as a unit under `lock` so a request never
+    /// sees a half-started or half-stopped process.
+    private struct Running {
+        let process: Process
+        let stdin: Pipe
+        let stdout: Pipe
+        let stderr: Pipe
+    }
 
+    private var running: Running?
     private var outputBuffer = Data()
     private var nextID = 1
     private var pending: [Int: CheckedContinuation<Any, Error>] = [:]
     private let lock = NSLock()
     private let writeQueue = DispatchQueue(label: "Sunset.PythonBridge.write")
 
+    /// Writing to the helper's stdin after it died raises SIGPIPE, whose
+    /// default action kills the whole app. Ignore it so the write throws.
+    private static let ignoreSIGPIPE: Void = {
+        signal(SIGPIPE, SIG_IGN)
+    }()
+
     /// Unsolicited lines from the bridge (currently the OAuth authorization
     /// URL) arrive here instead of matching a pending request.
     var onEvent: ((String, [String: Any]) -> Void)?
 
+    /// Called on a background thread when the helper exits without `stop()`,
+    /// for example after a crash. Pending requests have already failed.
+    var onUnexpectedExit: ((Int32) -> Void)?
+
     var isRunning: Bool {
-        process?.isRunning ?? false
+        liveStdin() != nil
     }
 
     deinit {
@@ -67,6 +93,7 @@ final class PythonBridge: @unchecked Sendable {
 
     func start(pythonPath: String, scriptPath: String) throws {
         stop()
+        _ = Self.ignoreSIGPIPE
 
         guard FileManager.default.fileExists(atPath: scriptPath) else {
             throw BridgeError.missingScript
@@ -93,13 +120,21 @@ final class PythonBridge: @unchecked Sendable {
 
         stdout.fileHandleForReading.readabilityHandler = { [weak self] handle in
             let data = handle.availableData
-            guard !data.isEmpty else { return }
+            guard !data.isEmpty else {
+                // EOF. Foundation keeps calling the handler with empty data
+                // until it is removed, which spins a CPU core.
+                handle.readabilityHandler = nil
+                return
+            }
             self?.consume(data)
         }
 
         stderr.fileHandleForReading.readabilityHandler = { handle in
             let data = handle.availableData
-            guard !data.isEmpty else { return }
+            guard !data.isEmpty else {
+                handle.readabilityHandler = nil
+                return
+            }
             if let text = String(data: data, encoding: .utf8), !text.isEmpty {
                 let line = "[bridge] \(text)"
                 FileHandle.standardError.write(Data(line.utf8))
@@ -108,36 +143,36 @@ final class PythonBridge: @unchecked Sendable {
         }
 
         process.terminationHandler = { [weak self] proc in
-            self?.resumePending(
-                with: BridgeError.processExited("status \(proc.terminationStatus)")
-            )
+            self?.processDidExit(proc)
         }
 
         try process.run()
-
-        self.process = process
-        self.stdinPipe = stdin
-        self.stdoutPipe = stdout
-        self.stderrPipe = stderr
+        install(Running(process: process, stdin: stdin, stdout: stdout, stderr: stderr))
     }
 
     func stop() {
-        let runningProcess = process
-        process = nil
-        stdinPipe = nil
-
-        stdoutPipe?.fileHandleForReading.readabilityHandler = nil
-        stderrPipe?.fileHandleForReading.readabilityHandler = nil
-        stdoutPipe = nil
-        stderrPipe = nil
-
-        runningProcess?.terminate()
-
-        lock.lock()
-        outputBuffer.removeAll()
-        lock.unlock()
-
+        if let old = takeRunning(ifProcess: nil) {
+            old.stdout.fileHandleForReading.readabilityHandler = nil
+            old.stderr.fileHandleForReading.readabilityHandler = nil
+            if old.process.isRunning {
+                old.process.terminate()
+            }
+        }
         resumePending(with: BridgeError.notRunning)
+    }
+
+    /// Runs for every exit. Only an exit of the current helper that `stop()`
+    /// did not ask for is reported as unexpected.
+    private func processDidExit(_ proc: Process) {
+        // A helper replaced by stop()/start() exits later. Its pending work was
+        // already failed by stop(); don't fail the new helper's requests.
+        guard let exited = takeRunning(ifProcess: proc) else { return }
+        resumePending(
+            with: BridgeError.processExited("status \(proc.terminationStatus)")
+        )
+        exited.stdout.fileHandleForReading.readabilityHandler = nil
+        exited.stderr.fileHandleForReading.readabilityHandler = nil
+        onUnexpectedExit?(proc.terminationStatus)
     }
 
     func request(
@@ -145,15 +180,11 @@ final class PythonBridge: @unchecked Sendable {
         params: [String: Any] = [:],
         timeout: TimeInterval = 75
     ) async throws -> Any {
-        guard let stdin = stdinPipe, let process, process.isRunning else {
+        guard let stdin = liveStdin() else {
             throw BridgeError.notRunning
         }
 
-        lock.lock()
-        let id = nextID
-        nextID += 1
-        lock.unlock()
-
+        let id = makeRequestID()
         let payload: [String: Any] = [
             "id": id,
             "method": method,
@@ -163,17 +194,13 @@ final class PythonBridge: @unchecked Sendable {
 
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
-                lock.lock()
-                guard !Task.isCancelled else {
-                    lock.unlock()
+                guard register(continuation, id: id) else {
                     continuation.resume(throwing: CancellationError())
                     return
                 }
-                pending[id] = continuation
-                lock.unlock()
 
-                // Close the race where cancellation arrives between the guard
-                // above and registering the continuation.
+                // Close the race where cancellation arrives between the check
+                // in register() and the continuation being stored.
                 if Task.isCancelled {
                     self.cancel(id: id)
                     return
@@ -192,19 +219,13 @@ final class PythonBridge: @unchecked Sendable {
 
                     // The view that asked for this may be gone before the write
                     // reaches the front of the queue.
-                    self.lock.lock()
-                    let isPending = self.pending[id] != nil
-                    self.lock.unlock()
-                    guard isPending else { return }
+                    guard self.isPending(id) else { return }
 
                     do {
                         try stdin.fileHandleForWriting.write(contentsOf: data)
                         try stdin.fileHandleForWriting.write(contentsOf: Data([0x0A]))
                     } catch {
-                        self.lock.lock()
-                        let pendingContinuation = self.pending.removeValue(forKey: id)
-                        self.lock.unlock()
-                        pendingContinuation?.resume(throwing: error)
+                        self.takeContinuation(id)?.resume(throwing: error)
                     }
                 }
             }
@@ -214,20 +235,7 @@ final class PythonBridge: @unchecked Sendable {
     }
 
     private func consume(_ data: Data) {
-        var lines: [Data] = []
-
-        lock.lock()
-        outputBuffer.append(data)
-        while let newline = outputBuffer.firstIndex(of: 0x0A) {
-            let line = outputBuffer[outputBuffer.startIndex..<newline]
-            if !line.isEmpty {
-                lines.append(Data(line))
-            }
-            outputBuffer.removeSubrange(outputBuffer.startIndex...newline)
-        }
-        lock.unlock()
-
-        for line in lines {
+        for line in appendOutput(data) {
             handle(line: line)
         }
     }
@@ -242,13 +250,8 @@ final class PythonBridge: @unchecked Sendable {
             return
         }
 
-        guard let id = object["id"] as? Int else { return }
-
-        lock.lock()
-        let continuation = pending.removeValue(forKey: id)
-        lock.unlock()
-
-        guard let continuation else { return }
+        guard let id = object["id"] as? Int,
+              let continuation = takeContinuation(id) else { return }
 
         if let error = object["error"] as? String {
             let code = object["error_code"] as? String
@@ -259,29 +262,94 @@ final class PythonBridge: @unchecked Sendable {
     }
 
     private func expire(id: Int, method: String) {
-        lock.lock()
-        let continuation = pending.removeValue(forKey: id)
-        lock.unlock()
-
-        continuation?.resume(throwing: BridgeError.timedOut(method))
+        takeContinuation(id)?.resume(throwing: BridgeError.timedOut(method))
     }
 
     private func cancel(id: Int) {
-        lock.lock()
-        let continuation = pending.removeValue(forKey: id)
-        lock.unlock()
-
-        continuation?.resume(throwing: CancellationError())
+        takeContinuation(id)?.resume(throwing: CancellationError())
     }
 
     private func resumePending(with error: Error) {
-        lock.lock()
-        let continuations = Array(pending.values)
-        pending.removeAll()
-        lock.unlock()
-
-        for continuation in continuations {
+        for continuation in takeAllContinuations() {
             continuation.resume(throwing: error)
         }
+    }
+
+    // MARK: - Locked state access (synchronous, see the note on the class)
+
+    private func install(_ new: Running) {
+        lock.lock()
+        defer { lock.unlock() }
+        running = new
+    }
+
+    /// Removes the current helper. With a process, only when it is that one.
+    private func takeRunning(ifProcess process: Process?) -> Running? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let current = running else { return nil }
+        if let process, current.process !== process { return nil }
+        running = nil
+        outputBuffer.removeAll()
+        return current
+    }
+
+    private func liveStdin() -> Pipe? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let running, running.process.isRunning else { return nil }
+        return running.stdin
+    }
+
+    private func makeRequestID() -> Int {
+        lock.lock()
+        defer { lock.unlock() }
+        let id = nextID
+        nextID += 1
+        return id
+    }
+
+    private func register(_ continuation: CheckedContinuation<Any, Error>, id: Int) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard !Task.isCancelled else { return false }
+        pending[id] = continuation
+        return true
+    }
+
+    private func isPending(_ id: Int) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return pending[id] != nil
+    }
+
+    private func takeContinuation(_ id: Int) -> CheckedContinuation<Any, Error>? {
+        lock.lock()
+        defer { lock.unlock() }
+        return pending.removeValue(forKey: id)
+    }
+
+    private func takeAllContinuations() -> [CheckedContinuation<Any, Error>] {
+        lock.lock()
+        defer { lock.unlock() }
+        let all = Array(pending.values)
+        pending.removeAll()
+        return all
+    }
+
+    /// Appends helper output and returns every complete line.
+    private func appendOutput(_ data: Data) -> [Data] {
+        lock.lock()
+        defer { lock.unlock() }
+        outputBuffer.append(data)
+        var lines: [Data] = []
+        while let newline = outputBuffer.firstIndex(of: 0x0A) {
+            let line = outputBuffer[outputBuffer.startIndex..<newline]
+            if !line.isEmpty {
+                lines.append(Data(line))
+            }
+            outputBuffer.removeSubrange(outputBuffer.startIndex...newline)
+        }
+        return lines
     }
 }

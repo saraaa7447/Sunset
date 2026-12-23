@@ -24,6 +24,7 @@ import json
 import os
 import re
 import sys
+import threading
 import time
 import traceback
 from datetime import datetime, timezone
@@ -93,8 +94,6 @@ FOLLOWER_SNAPSHOT_PAGE_SIZE = 100
 FOLLOWER_SNAPSHOT_MAX_IDS = 2_000
 FOLLOWER_SNAPSHOT_MAX_PAGES = 20
 FOLLOWER_SNAPSHOT_DEADLINE_MS = 7_000
-UNSUPPORTED_POLLS = "Bluesky skeets don’t support polls, so this poll could not be skeeted."
-UNSUPPORTED_EDIT = "Bluesky skeets can’t be edited after they’re published."
 UNSUPPORTED_DM_MEDIA = "Bluesky direct messages don’t support photo or video attachments."
 UNSUPPORTED_LIKES_TAB = "Bluesky only exposes your own liked skeets. You can’t view another account’s likes here."
 
@@ -128,6 +127,27 @@ METHOD_TIMEOUTS: dict[str, float] = {
 }
 
 
+# Requests that must not overlap: they mutate server or local state where
+# order matters (like then unlike, follow then unfollow, mark-read). They
+# run one at a time in arrival order. Everything else runs concurrently.
+ORDERED_METHODS = frozenset({
+    "like", "unlike", "reskeet", "unreskeet", "bookmark", "unbookmark",
+    "follow", "unfollow", "block", "unblock_user", "mute_user", "unmute_user",
+    "delete_skeet", "set_pinned_post",
+    "list_create", "list_delete", "list_add_member", "list_remove_member",
+    "send_dm", "delete_dm", "dm_reaction",
+    "mark_notifications_read", "mark_dm_read", "mark_all_dm_read",
+})
+# Requests that replace or tear down the signed-in session.
+SESSION_METHODS = frozenset({
+    "oauth_login", "oauth_restore", "oauth_clear",
+    "login_with_token", "set_cookies", "load_cookies",
+})
+# Upper bound on requests running at once, so a burst of prefetches doesn't
+# trip the service's rate limits.
+MAX_CONCURRENT_REQUESTS = 8
+
+
 BRIDGE_LOG = Path.home() / "Library" / "Logs" / "Sunset" / "bridge.log"
 
 
@@ -144,9 +164,24 @@ def log_event(name: str, detail: str = "") -> None:
         pass
 
 
+_STDOUT_LOCK = threading.Lock()
+
+
+def write_message(message: dict[str, Any]) -> None:
+    """Write one protocol line to stdout.
+
+    Requests run concurrently, so every protocol write goes through here as a
+    single locked write: responses and events never interleave mid-line.
+    """
+    line = json.dumps(message, ensure_ascii=False, separators=(",", ":")) + "\n"
+    with _STDOUT_LOCK:
+        sys.stdout.write(line)
+        sys.stdout.flush()
+
+
 def emit_event(name: str, **payload: Any) -> None:
     """Write an unsolicited JSON event to stdout (bridge protocol channel)."""
-    print(json.dumps({"event": name, **payload}, ensure_ascii=False), flush=True)
+    write_message({"event": name, **payload})
 
 
 def now_ms() -> int:
@@ -233,15 +268,12 @@ def blocked_thread_skeet(thread: Any) -> dict[str, Any] | None:
         "reply_count": 0,
         "reskeet_count": 0,
         "like_count": 0,
-        "favorite_count": 0,
         "quote_count": 0,
         "bookmark_count": 0,
         "is_liked": False,
         "is_reskeeted": False,
         "is_bookmarked": False,
         "media": [],
-        "media_urls": [],
-        "poll": None,
         "quoted_skeet": None,
         "reply_context": None,
         "reply_to_id": None,
@@ -249,8 +281,6 @@ def blocked_thread_skeet(thread: Any) -> dict[str, Any] | None:
         "is_reskeet": False,
         "reskeeted_by": None,
         "is_sensitive": False,
-        "editable_until_ms": None,
-        "is_edit_eligible": False,
         "is_blocked": True,
         "like_uri": None,
         "reskeet_uri": None,
@@ -380,8 +410,6 @@ def friendly_error(error: BaseException) -> str:
         return "Your session has expired. Sign in again."
     if "network" in lowered or name == "NetworkError":
         return "Couldn’t reach Bluesky. Check your internet connection and try again."
-    if "poll" in lowered:
-        return UNSUPPORTED_POLLS
     if "direct message" in lowered and "attach" in lowered:
         return UNSUPPORTED_DM_MEDIA
     if "text is too long" in lowered or "max_length" in lowered:
@@ -404,13 +432,48 @@ def convo_id_from(response: Any) -> str:
     return str(field(convo, "id", "") or "")
 
 
+class SessionInvalidError(RuntimeError):
+    """The stored session can't be used and the user has to sign in again."""
+
+
+# XRPC error names that mean the credentials themselves are no longer valid.
+AUTH_INVALID_XRPC_ERRORS = {"expiredtoken", "invalidtoken", "authenticationrequired", "authmissing"}
+# OAuth SDK errors raised when there is no usable session. The SDK deletes the
+# stored session itself before raising these.
+AUTH_INVALID_OAUTH_ERRORS = {"tokenrefresherror", "tokenrevokederror", "tokeninvaliderror", "authmethodunsatisfiableerror"}
+
+
+def is_auth_invalid(error: BaseException) -> bool:
+    """Whether the session was rejected, as opposed to a transient failure.
+
+    Network errors, timeouts and rate limits must not count: the Swift side
+    deletes the saved session when this is true.
+    """
+    if isinstance(error, SessionInvalidError):
+        return True
+    name = type(error).__name__.lower()
+    if name in AUTH_INVALID_OAUTH_ERRORS:
+        return True
+    response = getattr(error, "response", None)
+    if response is None:
+        return False
+    if name == "unauthorizederror" and getattr(response, "status_code", None) == 401:
+        return True
+    xrpc_error = str(field(getattr(response, "content", None), "error", "") or "").lower()
+    return xrpc_error in AUTH_INVALID_XRPC_ERRORS
+
+
 def error_code(error: BaseException) -> str | None:
     """Classify errors that need a distinct reaction from the Swift side.
 
-    Only deletion-like outcomes get a code. Rate limits, timeouts, network and
-    auth failures, and unsupported features stay ordinary errors, even when
-    their text mentions "available" or "not found".
+    `auth_invalid` means the saved session is dead. Otherwise only
+    deletion-like outcomes get a code. Rate limits, timeouts, network
+    failures, and unsupported features stay ordinary errors, even when their
+    text mentions "available" or "not found".
     """
+    if is_auth_invalid(error):
+        return "auth_invalid"
+
     name = type(error).__name__.lower()
     text = safe_error_text(error).lower()
     sdk_error = str(field(error, "error", "") or "").lower()
@@ -750,7 +813,7 @@ def session_string_from(value: Any) -> str | None:
     if isinstance(value, str):
         return value.strip() or None
     if isinstance(value, dict):
-        for key in ("session", "session_string", "auth_token", "ct0"):
+        for key in ("session", "session_string"):
             candidate = value.get(key)
             if isinstance(candidate, str) and candidate.strip():
                 return candidate.strip()
@@ -1514,19 +1577,12 @@ def serialize_skeet(
         "reply_disabled": as_bool(viewer.get("reply_disabled")),
         "reskeet_count": as_int(data.get("repost_count")),
         "like_count": as_int(data.get("like_count")),
-        "favorite_count": as_int(data.get("like_count")),
         "quote_count": as_int(data.get("quote_count")),
         "bookmark_count": as_int(data.get("bookmark_count")),
         "is_liked": bool(like_uri),
         "is_reskeeted": bool(reskeet_uri),
         "is_bookmarked": bool(viewer.get("bookmarked")) or uri in bookmarked,
         "media": media_from_embed(embed, str(author_data.get("did") or "")),
-        "media_urls": [
-            item["thumbnail_url"] or item["playback_url"]
-            for item in media_from_embed(embed, str(author_data.get("did") or ""))
-            if item.get("thumbnail_url") or item.get("playback_url")
-        ],
-        "poll": None,
         "quoted_skeet": serialize_quoted(embed, viewer_did),
         "reply_context": None,
         "reply_to_id": str(reply_parent.get("uri") or "") or None,
@@ -1535,8 +1591,6 @@ def serialize_skeet(
         "reskeeted_by": reskeeted_by,
         "is_sensitive": is_sensitive(data),
         "is_blocked": bool(data.get("blocked")),
-        "editable_until_ms": None,
-        "is_edit_eligible": False,
         "like_uri": like_uri if isinstance(like_uri, str) else None,
         "reskeet_uri": reskeet_uri if isinstance(reskeet_uri, str) else None,
     }
@@ -2438,12 +2492,18 @@ class Bridge:
         self.oauth_client: Any = None
         self.oauth_session: Any = None
         self.auth_mode: str = "app_password"
+        # Requests run concurrently (see serve()). Session setup and client
+        # re-creation take client_lock so concurrent requests after a reset
+        # trigger one re-login, not one each. Mutations take write_lock so
+        # quick toggles (like, then unlike) reach the server in order.
+        self.client_lock = asyncio.Lock()
+        self.write_lock = asyncio.Lock()
+        self.read_slots = asyncio.Semaphore(MAX_CONCURRENT_REQUESTS)
 
     @staticmethod
     def _emit_event(name: str, **payload: Any) -> None:
         """Send an unsolicited line to Swift, outside the request/response flow."""
-        message = {"event": name, **payload}
-        print(json.dumps(message, ensure_ascii=False, separators=(",", ":")), flush=True)
+        emit_event(name, **payload)
 
     def _oauth_session_store(self) -> KeychainJSONStore:
         ensure_session_dir()
@@ -2548,12 +2608,12 @@ class Bridge:
         info = oauth_account_info()
         did = str(params.get("did") or (info["did"] if info else "")).strip()
         if not did:
-            raise RuntimeError("No browser sign-in session is saved.")
+            raise SessionInvalidError("No browser sign-in session is saved.")
 
         # The single oauth-account.json marker is only for launch restore. A
         # saved-account switch passes an explicit DID and must not depend on it.
         if not params.get("did") and info and info["scope_version"] < OAUTH_SCOPE_VERSION:
-            raise RuntimeError("Browser sign-in needs updated permissions. Sign in again in the browser.")
+            raise SessionInvalidError("Browser sign-in needs updated permissions. Sign in again in the browser.")
 
         # Sessions created before we requested write/chat transition scopes only
         # have "atproto" and cannot post. Force a one-time re-authorization.
@@ -2563,7 +2623,7 @@ class Bridge:
             if isinstance(token_set, dict):
                 scope = str(token_set.get("scope") or "")
                 if scope and "transition:generic" not in scope.split():
-                    raise RuntimeError(
+                    raise SessionInvalidError(
                         "Browser sign-in needs updated permissions. Sign in again in the browser."
                     )
 
@@ -2637,6 +2697,14 @@ class Bridge:
     async def ensure_client(self) -> AsyncClient:
         if self.client is not None:
             return self.client
+        async with self.client_lock:
+            # Another request may have re-created it while this one waited.
+            if self.client is not None:
+                return self.client
+            return await self._create_client()
+
+    async def _create_client(self) -> AsyncClient:
+        """Rebuild the XRPC client from the saved session. Hold client_lock."""
         if self.auth_mode == "oauth" and self.oauth_session is not None:
             # A failed request may have reset the XRPC client; the OAuth
             # session itself is still valid and can be reattached.
@@ -2647,8 +2715,10 @@ class Bridge:
             old = read_json_file(SESSION_FILE) or read_json_file(LEGACY_SESSION_FILE)
             self.session_string = session_string_from(old)
         if not self.session_string:
-            raise RuntimeError("No Sunset session is configured. Sign in with your handle and app password first.")
-        await self.set_cookies({"session": self.session_string})
+            raise SessionInvalidError("No Sunset session is configured. Sign in with your handle and app password first.")
+        await self.set_cookies(
+            {"session": self.session_string, "chat_service": self.chat_service_override}
+        )
         assert self.client is not None
         return self.client
 
@@ -2773,23 +2843,25 @@ class Bridge:
         return skeets
 
     async def reset_client(self) -> None:
+        """Drop the XRPC client after a transport failure or timeout.
+
+        The next request rebuilds it from the saved session. Requests already
+        running keep their own reference and finish normally.
+        """
         self.client = None
         self.chat_client = None
         self.service = None
-        self.chat_service_override = None
 
     async def login_with_token(self, params: dict[str, Any]) -> dict[str, Any]:
         handle = (
             params.get("handle")
             or params.get("login")
             or params.get("identifier")
-            or params.get("auth_token")
             or params.get("username")
         )
         password = (
             params.get("password")
             or params.get("app_password")
-            or params.get("ct0")
             or params.get("token")
         )
         handle = str(handle or "").strip().lstrip("@")
@@ -4598,9 +4670,7 @@ class Bridge:
             "did": target_did,
         }
 
-    def _validate_media(self, media: Any, poll: Any = None) -> list[dict[str, Any]]:
-        if poll:
-            raise RuntimeError(UNSUPPORTED_POLLS)
+    def _validate_media(self, media: Any) -> list[dict[str, Any]]:
         if not media:
             return []
         if isinstance(media, dict):
@@ -4902,7 +4972,7 @@ class Bridge:
     async def create_skeet(self, params: dict[str, Any]) -> dict[str, Any]:
         client = await self.ensure_client()
         text = str(params.get("text") or "").strip()
-        media = self._validate_media(params.get("media"), params.get("poll"))
+        media = self._validate_media(params.get("media"))
         if not text and not media:
             raise RuntimeError("Write something before skeeting.")
 
@@ -4955,29 +5025,20 @@ class Bridge:
             "reply_count": 0,
             "reskeet_count": 0,
             "like_count": 0,
-            "favorite_count": 0,
             "quote_count": 0,
             "bookmark_count": 0,
             "is_liked": False,
             "is_reskeeted": False,
             "is_bookmarked": False,
             "media": [],
-            "media_urls": [],
-            "poll": None,
-            "quoted_skeet": None,
             "quoted_skeet": None,
             "reply_to_id": None,
             "is_reskeet": False,
             "reskeeted_by": None,
             "is_sensitive": False,
             "lang": None,
-            "editable_until_ms": None,
-            "is_edit_eligible": False,
         }
         return {"skeet": skeet, "id": uri, "status_id": status_id(uri, cid or None)}
-
-    async def edit_skeet(self, params: dict[str, Any]) -> dict[str, Any]:
-        raise RuntimeError(UNSUPPORTED_EDIT)
 
     async def delete_skeet(self, params: dict[str, Any]) -> dict[str, Any]:
         client = await self.ensure_client()
@@ -4986,9 +5047,6 @@ class Bridge:
         uri, _cid, _skeet = await resolve_skeet(client, skeet_id, viewer)
         await client.delete_post(uri)
         return {"ok": True, "id": uri}
-
-    async def vote_poll(self, params: dict[str, Any]) -> dict[str, Any]:
-        raise RuntimeError(UNSUPPORTED_POLLS)
 
     async def _skeet_target(self, params: dict[str, Any]) -> tuple[AsyncClient, str, str | None]:
         client = await self.ensure_client()
@@ -5226,10 +5284,8 @@ METHODS: dict[str, Callable[[Bridge, dict[str, Any]], Awaitable[dict[str, Any]]]
     "unfollow": Bridge.unfollow,
     "block": Bridge.block,
     "create_skeet": Bridge.create_skeet,
-    "edit_skeet": Bridge.edit_skeet,
     "delete_skeet": Bridge.delete_skeet,
     "set_pinned_post": Bridge.set_pinned_post,
-    "vote_poll": Bridge.vote_poll,
     "dm_conversations": Bridge.dm_conversations,
     "dm_history": Bridge.dm_history,
     "send_dm": Bridge.send_dm,
@@ -5251,16 +5307,35 @@ METHODS: dict[str, Callable[[Bridge, dict[str, Any]], Awaitable[dict[str, Any]]]
 }
 
 
+async def run_handler(
+    bridge: Bridge,
+    method: str,
+    handler: Callable[[Bridge, dict[str, Any]], Awaitable[Any]],
+    params: dict[str, Any],
+) -> Any:
+    """Run one request with the concurrency rule for its kind of method."""
+    if method in SESSION_METHODS:
+        async with bridge.client_lock:
+            return await handler(bridge, params)
+    async with bridge.read_slots:
+        if method in ORDERED_METHODS:
+            async with bridge.write_lock:
+                return await handler(bridge, params)
+        return await handler(bridge, params)
+
+
 async def dispatch(bridge: Bridge, request_id: Any, method: str, params: dict[str, Any]) -> dict[str, Any]:
     handler = METHODS.get(method)
     if handler is None:
-        raise RuntimeError(f"Unknown bridge method: {method}")
+        return {"id": request_id, "error": f"Unknown bridge method: {method}"}
 
     timeout = METHOD_TIMEOUTS.get(method, DEFAULT_METHOD_TIMEOUT)
     log_event("request", f"{method} id={request_id}")
     started = time.monotonic()
     try:
-        result = await asyncio.wait_for(handler(bridge, params), timeout=timeout)
+        result = await asyncio.wait_for(
+            run_handler(bridge, method, handler, params), timeout=timeout
+        )
         if result is None:
             result = {"ok": True}
         log_event("response", f"{method} {int((time.monotonic() - started) * 1000)}ms")
@@ -5281,9 +5356,17 @@ async def dispatch(bridge: Bridge, request_id: Any, method: str, params: dict[st
         return {"id": request_id, "error": friendly_error(exc), "error_code": error_code(exc)}
 
 
+async def handle_request(bridge: Bridge, request_id: Any, method: str, params: dict[str, Any]) -> None:
+    write_message(await dispatch(bridge, request_id, method, params))
+
+
 async def serve() -> None:
     bridge = Bridge()
     loop = asyncio.get_running_loop()
+    # Each request runs as its own task so a slow call (a video upload, a big
+    # thread) doesn't hold up timelines, notifications, and DMs behind it.
+    # Keep references so running tasks aren't garbage collected.
+    running: set[asyncio.Task[None]] = set()
 
     # Images travel as base64 in one JSON line, so the 64 KiB StreamReader
     # default is too small for a normal photo.
@@ -5301,10 +5384,10 @@ async def serve() -> None:
         try:
             request = json.loads(text)
         except ValueError as exc:
-            print(json.dumps({"id": None, "error": f"Invalid JSON request: {exc}"}), flush=True)
+            write_message({"id": None, "error": f"Invalid JSON request: {exc}"})
             continue
         if not isinstance(request, dict):
-            print(json.dumps({"id": None, "error": "Expected a JSON object request."}), flush=True)
+            write_message({"id": None, "error": "Expected a JSON object request."})
             continue
 
         request_id = request.get("id")
@@ -5312,8 +5395,9 @@ async def serve() -> None:
         params = request.get("params")
         if not isinstance(params, dict):
             params = {}
-        response = await dispatch(bridge, request_id, method, params)
-        print(json.dumps(response, ensure_ascii=False, separators=(",", ":")), flush=True)
+        task = asyncio.create_task(handle_request(bridge, request_id, method, params))
+        running.add(task)
+        task.add_done_callback(running.discard)
 
 
 if __name__ == "__main__":

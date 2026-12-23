@@ -406,10 +406,6 @@ final class AppModel: ObservableObject {
         pullToRefresh.begin()
     }
 
-    func endPullToRefresh() {
-        pullToRefresh.end()
-    }
-
     func requestShowNewSkeets() {
         showNewSkeetsRequestID = UUID()
     }
