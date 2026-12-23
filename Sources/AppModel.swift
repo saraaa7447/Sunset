@@ -75,8 +75,21 @@ final class SidebarLayoutState: ObservableObject {
     @Published var isCompact = false
     @Published var isDraggingDivider = false
     @Published var dragStartWidth: CGFloat = Theme.sidebarDefaultWidth
-    private var lastProposedSidebarWidth: CGFloat?
 
+    /// Where a drag switches between the icon rail and the full sidebar:
+    /// halfway between the two widths, the same point both ways.
+    private static var switchPoint: CGFloat {
+        (Theme.sidebarCompactWidth + Theme.sidebarMinExpandedWidth) / 2
+    }
+
+    /// Distance the pointer must pass the switch point by, so a pointer
+    /// resting on it doesn't flicker between the two.
+    private static let switchSlack: CGFloat = 4
+
+    /// Follows the pointer for the whole drag. `proposed` is where the pointer
+    /// puts the divider. Past the switch point the sidebar becomes the icon
+    /// rail, and back over it the full sidebar, without letting go. The full
+    /// sidebar follows the pointer between its minimum and maximum widths.
     func setSidebarWidth(_ proposed: CGFloat, maxWidth: CGFloat) {
         let maximum = max(Theme.sidebarCompactWidth, maxWidth)
         let minimumExpanded = min(
@@ -84,48 +97,27 @@ final class SidebarLayoutState: ObservableObject {
             maximum
         )
 
-        lastProposedSidebarWidth = proposed
+        let compact = isCompact
+            ? proposed < Self.switchPoint + Self.switchSlack
+            : proposed < Self.switchPoint - Self.switchSlack
+        let width = compact
+            ? Theme.sidebarCompactWidth
+            : min(max(proposed, minimumExpanded), maximum)
 
-        if isCompact {
-            guard proposed > Theme.sidebarCompactWidth else {
-                sidebarWidth = Theme.sidebarCompactWidth
-                return
+        if compact != isCompact {
+            withAnimation(.easeOut(duration: 0.14)) {
+                isCompact = compact
+                sidebarWidth = width
             }
-
-            // Leaving the compact rail opens the full sidebar. Rebase the drag
-            // so the divider keeps following the pointer.
-            let translation = proposed - dragStartWidth
-            let expandedWidth = min(maximum, max(Theme.sidebarDefaultWidth, minimumExpanded))
-            dragStartWidth = expandedWidth - translation
-            sidebarWidth = expandedWidth
-            lastProposedSidebarWidth = expandedWidth
-            isCompact = false
-            return
+        } else if width != sidebarWidth {
+            sidebarWidth = width
         }
-
-        // While dragging, stop at the expanded minimum. Collapse on release so
-        // the sidebar doesn't jump at the edge.
-        sidebarWidth = min(max(proposed, minimumExpanded), maximum)
     }
 
+    /// The width already matches the pointer, so releasing only keeps it in
+    /// range.
     func snapSidebarWidth(maxWidth: CGFloat) {
-        let maximum = max(Theme.sidebarCompactWidth, maxWidth)
-        let minimumExpanded = min(
-            max(Theme.sidebarMinExpandedWidth, Theme.sidebarCompactWidth),
-            maximum
-        )
-
-        let shouldCollapse = isCompact
-            || (lastProposedSidebarWidth.map { $0 < minimumExpanded } ?? false)
-        let target = shouldCollapse
-            ? Theme.sidebarCompactWidth
-            : min(max(sidebarWidth, minimumExpanded), maximum)
-
-        lastProposedSidebarWidth = nil
-        withAnimation(.easeOut(duration: 0.14)) {
-            sidebarWidth = target
-            isCompact = target <= Theme.sidebarCompactWidth
-        }
+        clampSidebarWidth(maxWidth: maxWidth)
     }
 
     func clampSidebarWidth(maxWidth: CGFloat) {

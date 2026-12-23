@@ -636,12 +636,16 @@ private final class LiveTextImageModel: ObservableObject {
     }
 }
 
-private struct AnimatedImageView: NSViewRepresentable {
+/// Plays an animated image (GIF), which SwiftUI's Image shows as a still.
+struct AnimatedImageView: NSViewRepresentable {
     let image: NSImage
+    /// `.scaleAxesIndependently` stretches it to the frame: give the frame the
+    /// image's aspect ratio to crop it to fill.
+    var scaling: NSImageScaling = .scaleProportionallyUpOrDown
 
     func makeNSView(context: Context) -> NSImageView {
         let view = NSImageView()
-        view.imageScaling = .scaleProportionallyUpOrDown
+        view.imageScaling = scaling
         view.animates = true
         view.setContentHuggingPriority(.defaultLow, for: .horizontal)
         view.setContentHuggingPriority(.defaultLow, for: .vertical)

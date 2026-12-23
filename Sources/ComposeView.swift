@@ -1345,7 +1345,18 @@ struct ComposeView: View {
                 ForEach(controller.attachments) { attachment in
                     ZStack(alignment: .topTrailing) {
                         Group {
-                            if let image = attachment.image {
+                            if attachment.kind == .gif, let image = attachment.image {
+                                // Plays in the preview; cropped to fill the
+                                // square like the still images.
+                                AnimatedImageView(image: image, scaling: .scaleAxesIndependently)
+                                    .aspectRatio(
+                                        image.size.width > 0 && image.size.height > 0
+                                            ? image.size.width / image.size.height
+                                            : 1,
+                                        contentMode: .fill
+                                    )
+                                    .allowsHitTesting(false)
+                            } else if let image = attachment.image {
                                 Image(nsImage: image)
                                     .resizable()
                                     .scaledToFill()
