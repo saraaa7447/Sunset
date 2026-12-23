@@ -373,7 +373,9 @@ private struct ViewerHoverControls: View {
         ZStack {
             topControls
             navigationControls
-            if !(currentMedia?.isPlayable == true) {
+            // Videos keep their playback controls at the bottom instead. GIFs
+            // have none, so they get the skeet and its actions like photos.
+            if !(currentMedia?.isPlayable == true && currentMedia?.kind == .video) {
                 VStack {
                     Spacer()
                     statusBar
