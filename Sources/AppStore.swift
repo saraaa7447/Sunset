@@ -201,8 +201,14 @@ final class AppStore: ObservableObject {
                 if let cached = profileSkeets[key] {
                     // Replies and reskeets belong in their own tabs. Filter
                     // them out here even if a cache or response includes them.
+                    // A skeet by someone else can only be here as a repost,
+                    // even if a cached copy lost its repost marker.
                     skeets = cached
-                        .filter { $0.replyToID == nil && !$0.isReskeet }
+                        .filter {
+                            $0.replyToID == nil
+                                && !$0.isReskeet
+                                && Self.isAuthored($0, by: account)
+                        }
                         .sorted { $0.date > $1.date }
                 } else {
                     var seen = Set<String>()
@@ -229,7 +235,7 @@ final class AppStore: ObservableObject {
             } else if tab == .reskeets {
                 guard let cached = profileTabSkeets[key] else { return [] }
                 skeets = cached
-                    .filter(\.isReskeet)
+                    .filter { $0.isReskeet || !Self.isAuthored($0, by: account) }
                     .sorted { $0.date > $1.date }
             } else {
                 guard let cached = profileTabSkeets[key] else { return [] }
@@ -237,6 +243,13 @@ final class AppStore: ObservableObject {
             }
             return skeets
         }
+    }
+
+    private static func isAuthored(_ skeet: Skeet, by account: Account) -> Bool {
+        if !account.id.isEmpty, !skeet.author.id.isEmpty {
+            return skeet.author.id == account.id
+        }
+        return skeet.author.handle.caseInsensitiveCompare(account.handle) == .orderedSame
     }
 
     private func cachedTimeline(
@@ -763,6 +776,21 @@ final class AppStore: ObservableObject {
     }
 
     private func mergingActionState(_ existing: Skeet, _ fresh: Skeet) -> Skeet {
+        // A skeet posted from this app may be a stand-in made before Bluesky
+        // indexed it, without its images or quote. Rows are otherwise kept as
+        // they are, so the stand-in stayed. Take the indexed content then,
+        // keeping what belongs to the row.
+        if (existing.media.isEmpty && !fresh.media.isEmpty)
+            || (existing.quotedSkeet == nil && fresh.quotedSkeet != nil) {
+            var healed = fresh
+            healed.isReskeet = existing.isReskeet
+            if healed.replyContext == nil {
+                healed.replyContext = existing.replyContext
+            }
+            healed.deletedAt = existing.deletedAt
+            healed.deletedReason = existing.deletedReason
+            return healed
+        }
         var merged = existing
         merged.replyCount = fresh.replyCount
         merged.replyDisabled = fresh.replyDisabled
@@ -1345,6 +1373,9 @@ final class AppStore: ObservableObject {
         if replacement.replyContext == nil {
             replacement.replyContext = skeets[index].replyContext
         }
+        // A detail fetch returns the bare skeet. Swapping it into a repost
+        // row dropped the marker, and the repost moved into Skeets.
+        replacement.isReskeet = skeets[index].isReskeet
         skeets.removeAll { $0.id == skeet.id }
         let insertionIndex = min(index, skeets.count)
         skeets.insert(replacement, at: insertionIndex)

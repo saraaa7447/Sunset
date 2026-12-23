@@ -77,7 +77,7 @@ struct ImageViewerView: View {
         let current: Media?
         let isCovered: Bool
 
-        var sourceURL: URL? { current?.playbackURL ?? current?.url }
+        var sourceURL: URL? { current?.playbackURL ?? current?.fullsizeURL }
         var canZoom: Bool {
             guard let current else { return false }
             return !current.isPlayable && !isCovered
@@ -169,7 +169,7 @@ struct ImageViewerView: View {
                 }
             }
 
-            if resolved.canCopyPhoto, let url = resolved.current?.url {
+            if resolved.canCopyPhoto, let url = resolved.current?.fullsizeURL {
                 Button("Copy Photo") {
                     Self.copyPhoto(at: url)
                 }
@@ -237,11 +237,12 @@ struct ImageViewerView: View {
 
     @ViewBuilder
     private func imageContent(_ media: Media, resolved: Resolved) -> some View {
-        if let url = media.url {
+        if let preview = media.url, let url = media.fullsizeURL {
             let canCopy = resolved.canCopyPhoto
             ZoomablePhotoView(
                 media: media,
                 url: url,
+                previewURL: preview,
                 isZoomed: $isZoomed,
                 command: $zoomCommand,
                 isEnabled: resolved.canZoom,
@@ -365,7 +366,7 @@ private struct ViewerHoverControls: View {
     let onNext: () -> Void
 
     private var currentSourceURL: URL? {
-        currentMedia?.playbackURL ?? currentMedia?.url
+        currentMedia?.playbackURL ?? currentMedia?.fullsizeURL
     }
 
     var body: some View {
@@ -483,7 +484,7 @@ private struct ViewerHoverControls: View {
 
                     SkeetBodyText(
                         text: skeet.displayText,
-                        font: Theme.inter(13),
+                        fontSize: 13,
                         color: .white.opacity(0.88),
                         lineSpacing: 2,
                         lineLimit: 2,
@@ -558,7 +559,9 @@ private final class LiveTextImageModel: ObservableObject {
     private var analysisTask: Task<Void, Never>?
     private var analyzedURL: URL?
 
-    func load(url: URL) {
+    /// Loads `url`, showing the already-cached `previewURL` meanwhile. If the
+    /// full-size image fails, the preview stays rather than an error.
+    func load(url: URL, previewURL: URL? = nil) {
         if analyzedURL == url, (nsImage != nil || failed) { return }
         analyzedURL = url
         analysisTask?.cancel()
@@ -571,15 +574,21 @@ private final class LiveTextImageModel: ObservableObject {
             return
         }
 
-        nsImage = nil
+        let preview = previewURL.flatMap { $0 == url ? nil : ImageCache.image(for: $0) }
+        nsImage = preview
         analysisTask = Task {
-            let loaded = await ImageLoader.shared.image(for: url)
+            var loaded = await ImageLoader.shared.image(for: url)
+            if loaded == nil, preview == nil, let previewURL, previewURL != url {
+                loaded = await ImageLoader.shared.image(for: previewURL)
+            }
             guard !Task.isCancelled else { return }
             await MainActor.run {
                 guard self.analyzedURL == url else { return }
                 if let image = loaded?.image {
                     self.nsImage = image
                     self.analyze(image: image, url: url)
+                } else if let preview {
+                    self.analyze(image: preview, url: url)
                 } else {
                     self.failed = true
                 }
@@ -764,6 +773,8 @@ private final class EnabledBox {
 private struct ZoomablePhotoView: View {
     let media: Media
     let url: URL
+    /// The timeline's thumbnail, shown while the full-size photo loads.
+    let previewURL: URL
     @Binding var isZoomed: Bool
     @Binding var command: ZoomCommand?
     let isEnabled: Bool
@@ -835,7 +846,7 @@ private struct ZoomablePhotoView: View {
             }
         }
         .task(id: url) {
-            liveText.load(url: url)
+            liveText.load(url: url, previewURL: previewURL)
         }
         .onAppear {
             enabledBox.isEnabled = isEnabled

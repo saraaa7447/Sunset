@@ -859,7 +859,7 @@ struct QuotedSkeetView: View {
 
                 SkeetBodyText(
                     text: quoted.displayText,
-                    font: Theme.inter(14),
+                    fontSize: 14,
                     color: Theme.textPrimary,
                     lineSpacing: 2,
                     lineLimit: 3,
@@ -959,7 +959,7 @@ struct AccountRow: View {
                 if !current.bio.isEmpty {
                     SkeetBodyText(
                         text: current.bio,
-                        font: Theme.inter(13),
+                        fontSize: 13,
                         color: Theme.textSecondary,
                         lineLimit: 2
                     )

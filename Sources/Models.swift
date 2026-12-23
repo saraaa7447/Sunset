@@ -541,6 +541,24 @@ enum MediaKind: String, Hashable, Codable {
     }
 }
 
+extension Media {
+    /// The original-size photo. Feeds carry Bluesky's thumbnail rendition
+    /// (`feed_thumbnail`, about 1000 px); the CDN serves the original under
+    /// `feed_fullsize` at the same path. Other URLs are returned unchanged.
+    var fullsizeURL: URL? {
+        guard kind == .photo, let url,
+              url.host?.lowercased() == "cdn.bsky.app",
+              url.path.contains("/img/feed_thumbnail/") else {
+            return url
+        }
+        let fullsize = url.absoluteString.replacingOccurrences(
+            of: "/img/feed_thumbnail/",
+            with: "/img/feed_fullsize/"
+        )
+        return URL(string: fullsize) ?? url
+    }
+}
+
 struct Media: Identifiable, Hashable, Codable, Sendable {
     let mediaID: String?
     let kind: MediaKind
@@ -778,7 +796,10 @@ struct Skeet: Identifiable, Hashable, Codable, Sendable {
     var isLiked: Bool
     var isReskeeted: Bool
     var isBookmarked: Bool
-    let isReskeet: Bool
+    /// This row is someone's repost of the skeet, not the skeet itself. It
+    /// belongs to the row, so code that swaps in a fresher copy of the skeet
+    /// must keep it (see `AppStore.replace`).
+    var isReskeet: Bool
     let media: [Media]
     let quotedSkeet: QuotedSkeet?
     /// The skeet this status replies to, used by profile Replies rows to show

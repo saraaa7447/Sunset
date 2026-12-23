@@ -13,7 +13,7 @@ enum MediaDownload {
     }
 
     static func save(_ media: Media) {
-        guard let source = media.playbackURL ?? media.url else {
+        guard let source = media.playbackURL ?? media.fullsizeURL else {
             presentError(message: "This media does not have a downloadable URL.")
             return
         }
@@ -46,7 +46,7 @@ enum MediaDownload {
     }
 
     static func copyPhoto(_ media: Media) {
-        guard media.kind == .photo, let source = media.url ?? media.playbackURL else { return }
+        guard media.kind == .photo, let source = media.fullsizeURL ?? media.playbackURL else { return }
         Task { @MainActor in
             do {
                 let (data, response) = try await URLSession.shared.data(from: source)

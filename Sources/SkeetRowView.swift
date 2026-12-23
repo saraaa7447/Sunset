@@ -161,7 +161,7 @@ struct SkeetRowView: View {
 
                     SkeetBodyText(
                         text: skeet.displayText,
-                        font: Theme.inter(15),
+                        fontSize: 15,
                         color: Theme.textPrimary,
                         lineSpacing: 2,
                         linkFacets: skeet.linkFacets

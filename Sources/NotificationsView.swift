@@ -294,7 +294,7 @@ private struct NotificationRow: View {
                     VStack(alignment: .leading, spacing: 4) {
                         SkeetBodyText(
                             text: bodyText,
-                            font: Theme.inter(13),
+                            fontSize: 13,
                             color: Theme.textPrimary,
                             lineSpacing: 2,
                             lineLimit: 3,
@@ -302,14 +302,11 @@ private struct NotificationRow: View {
                         )
 
                         if let quoted = displayedContext {
-                            let contextLabel = item.type == .reply && item.replyContext != nil
-                                ? "Replying to"
-                                : "Quoting"
-                            let prefix = "\(contextLabel) @\(quoted.authorHandle): "
+                            let prefix = "Quoting @\(quoted.authorHandle): "
                             let offset = prefix.utf8.count
                             SkeetBodyText(
                                 text: prefix + quoted.displayText,
-                                font: Theme.inter(12),
+                                fontSize: 12,
                                 color: Theme.textSecondary,
                                 lineSpacing: 2,
                                 lineLimit: 2,
@@ -399,18 +396,14 @@ private struct NotificationRow: View {
         return subjectSkeet?.linkFacets ?? []
     }
 
+    /// Only a skeet the subject quotes. Reply rows don't repeat the post
+    /// they answer.
     private var displayedContext: QuotedSkeet? {
-        if item.type == .reply {
-            return item.replyContext ?? subjectSkeet?.quotedSkeet
-        }
-        return subjectSkeet?.quotedSkeet
+        subjectSkeet?.quotedSkeet
     }
 
     private var thumbnailMedia: Media? {
         guard !item.hidesSkeetContent else { return nil }
-        if item.type == .reply {
-            return item.replyContext?.media.first ?? subjectSkeet?.media.first
-        }
         return subjectSkeet?.media.first ?? subjectSkeet?.quotedSkeet?.media.first
     }
 }

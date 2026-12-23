@@ -1324,6 +1324,46 @@ def serialize_media_item(item: dict[str, Any], author_did: str = "") -> dict[str
     }
 
 
+def blob_cid(blob: Any) -> str:
+    """CID string of an uploaded blob (a BlobRef model or its JSON form)."""
+    ref = field(blob, "ref", None)
+    link = field(ref, "link", None) or to_dict(ref).get("$link") or to_dict(ref).get("link")
+    return str(link or "")
+
+
+def created_media(uploaded: list[dict[str, Any]], author_did: str) -> list[dict[str, Any]]:
+    """Media for a just-posted skeet, from its uploaded blobs, using the same
+    CDN URLs the AppView returns."""
+    if not author_did:
+        return []
+    media: list[dict[str, Any]] = []
+    videos = [item for item in uploaded if item.get("kind") == "video"]
+    images = [item for item in uploaded if item.get("kind") == "image"]
+    for item in (videos[:1] if videos else images[:4]):
+        cid = blob_cid(item.get("blob"))
+        if not cid:
+            continue
+        aspect = to_dict(item.get("aspect_ratio"))
+        if item.get("kind") == "video":
+            base = f"https://video.bsky.app/watch/{author_did}/{cid}"
+            entry = {
+                "kind": "video",
+                "cid": cid,
+                "thumbnail_url": f"{base}/thumbnail.jpg",
+                "playback_url": f"{base}/playlist.m3u8",
+            }
+        else:
+            entry = {
+                "kind": "photo",
+                "cid": cid,
+                "thumbnail_url": f"https://cdn.bsky.app/img/feed_thumbnail/plain/{author_did}/{cid}",
+            }
+        entry["alt"] = item.get("alt") or None
+        entry["aspect_ratio"] = aspect or None
+        media.append(serialize_media_item(entry, author_did))
+    return media
+
+
 def media_from_embed(embed: Any, author_did: str = "") -> list[dict[str, Any]]:
     data = to_dict(embed)
     if not data:
@@ -5051,30 +5091,48 @@ class Bridge:
         cid = str(field(response, "cid") or "")
         skeeted = None
         if uri:
-            fetched = await self.fetch_skeets([uri])
-            skeeted = fetched.get(uri)
-        skeet = serialize_skeet(skeeted, await self.viewer_did(), self.bookmarked_uris()) if skeeted else {
-            "id": uri,
-            "status_id": status_id(uri, cid or None),
-            "text": text,
-            "created_at": iso_string(now_ms()),
-            "author": await self.my_profile(),
-            "reply_count": 0,
-            "reskeet_count": 0,
-            "like_count": 0,
-            "quote_count": 0,
-            "bookmark_count": 0,
-            "is_liked": False,
-            "is_reskeeted": False,
-            "is_bookmarked": False,
-            "media": [],
-            "quoted_skeet": None,
-            "reply_to_id": None,
-            "is_reskeet": False,
-            "reskeeted_by": None,
-            "is_sensitive": False,
-            "lang": None,
-        }
+            # The AppView usually indexes a new post within a second or two.
+            # Without the indexed view the timeline got a stand-in with no
+            # images, so give it a few short tries first.
+            for delay in (0.0, 0.4, 0.8, 1.2):
+                if delay:
+                    await asyncio.sleep(delay)
+                fetched = await self.fetch_skeets([uri])
+                skeeted = fetched.get(uri)
+                if skeeted is not None:
+                    break
+        if skeeted is not None:
+            skeet = serialize_skeet(skeeted, await self.viewer_did(), self.bookmarked_uris())
+        else:
+            author = await self.my_profile()
+            author_did = str(author.get("id") or author.get("did") or "")
+            reply_parent = to_dict(field(reply_ref, "parent", None)) if reply_ref else {}
+            reply_root = to_dict(field(reply_ref, "root", None)) if reply_ref else {}
+            skeet = {
+                "id": uri,
+                "status_id": status_id(uri, cid or None),
+                "text": text,
+                "created_at": iso_string(now_ms()),
+                "author": author,
+                "reply_count": 0,
+                "reskeet_count": 0,
+                "like_count": 0,
+                "quote_count": 0,
+                "bookmark_count": 0,
+                "is_liked": False,
+                "is_reskeeted": False,
+                "is_bookmarked": False,
+                # Built from the uploaded blobs, so the stand-in still shows
+                # the attachments. The CDN serves them once the post exists.
+                "media": created_media(uploaded, author_did),
+                "quoted_skeet": None,
+                "reply_to_id": str(reply_parent.get("uri") or "") or None,
+                "reply_root_id": str(reply_root.get("uri") or "") or None,
+                "is_reskeet": False,
+                "reskeeted_by": None,
+                "is_sensitive": False,
+                "lang": None,
+            }
         return {"skeet": skeet, "id": uri, "status_id": status_id(uri, cid or None)}
 
     async def delete_skeet(self, params: dict[str, Any]) -> dict[str, Any]:

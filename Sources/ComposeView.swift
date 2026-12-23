@@ -1670,7 +1670,7 @@ private struct ComposeReplyParentRow: View {
                                 : display
                             SkeetBodyText(
                                 text: truncated,
-                                font: Theme.inter(15),
+                                fontSize: 15,
                                 color: Theme.textPrimary,
                                 lineSpacing: 2
                             )

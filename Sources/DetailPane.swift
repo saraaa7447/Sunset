@@ -699,7 +699,7 @@ private struct SkeetDetailPlaceholder: View {
 
             SkeetBodyText(
                 text: skeet.displayText,
-                font: Theme.inter(20),
+                fontSize: 20,
                 color: Theme.textPrimary,
                 lineSpacing: 5,
                 linkFacets: skeet.linkFacets

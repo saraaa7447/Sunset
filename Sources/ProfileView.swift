@@ -830,7 +830,7 @@ struct ProfileView: View {
                 VStack(alignment: .leading, spacing: 6) {
                     SkeetBodyText(
                         text: current.bio,
-                        font: Theme.inter(14),
+                        fontSize: 14,
                         color: Theme.textPrimary,
                         lineSpacing: 2
                     )
