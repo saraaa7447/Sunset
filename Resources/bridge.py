@@ -4690,8 +4690,11 @@ class Bridge:
                     detail = str(payload.get("message") or payload.get("error") or "")
                 except Exception:
                     detail = upload.text[:200]
-                # already_exists may still include a usable job/blob.
+                # already_exists / "video already processed" may still include a usable
+                # jobId or blob (per Bluesky docs). Prefer the blob/job over failing.
                 job = payload.get("jobStatus") if isinstance(payload, dict) else None
+                if not isinstance(job, dict) and isinstance(payload, dict):
+                    job = payload
                 if isinstance(job, dict):
                     blob = job.get("blob")
                     if blob:
@@ -4700,11 +4703,22 @@ class Bridge:
 
                             return BlobRef.model_validate(blob)
                         return blob
-                raise RuntimeError(
-                    f"Bluesky video upload failed ({upload.status_code}){': ' + detail if detail else '.'}"
-                )
-
-            job = upload.json().get("jobStatus") or upload.json()
+                    existing_job_id = str(job.get("jobId") or job.get("job_id") or "")
+                    if existing_job_id:
+                        job_id = existing_job_id
+                        log_event("video upload already exists", f"job={job_id} status={upload.status_code} detail={detail}")
+                        # Fall through to polling below.
+                        job = {"jobId": job_id, "state": str(job.get("state") or "JOB_STATE_CREATED")}
+                    else:
+                        raise RuntimeError(
+                            f"Bluesky video upload failed ({upload.status_code}){': ' + detail if detail else '.'}"
+                        )
+                else:
+                    raise RuntimeError(
+                        f"Bluesky video upload failed ({upload.status_code}){': ' + detail if detail else '.'}"
+                    )
+            else:
+                job = upload.json().get("jobStatus") or upload.json()
             job_id = str(job.get("jobId") or job.get("job_id") or "")
             blob = job.get("blob")
             if blob:
