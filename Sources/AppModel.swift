@@ -358,6 +358,20 @@ final class AppModel: ObservableObject {
         )
     }
 
+    /// Closes pages that belong to the previous account (a post, profile,
+    /// list, or connections page) and forgets its history, and invalidates
+    /// loads started for it.
+    func resetForAccountChange() {
+        navigationGate.beginNavigation()
+        selectedAboutAccount = nil
+        selectedProfileConnections = nil
+        selectedSkeet = nil
+        selectedProfile = nil
+        selectedListName = nil
+        clearForwardNavigation()
+        updateWindowTitle()
+    }
+
     private func clearForwardNavigation() {
         guard !forwardNavigation.isEmpty else { return }
         forwardNavigation.removeAll()

@@ -149,6 +149,9 @@ MAX_CONCURRENT_REQUESTS = 8
 
 
 BRIDGE_LOG = Path.home() / "Library" / "Logs" / "Sunset" / "bridge.log"
+# Past this size the log moves to bridge.log.1 (replacing the previous one),
+# so the two files together stay around 4 MB.
+BRIDGE_LOG_MAX_BYTES = 2 * 1024 * 1024
 
 
 def log_event(name: str, detail: str = "") -> None:
@@ -158,6 +161,11 @@ def log_event(name: str, detail: str = "") -> None:
     print(line, file=sys.stderr, flush=True)
     try:
         BRIDGE_LOG.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            if BRIDGE_LOG.stat().st_size > BRIDGE_LOG_MAX_BYTES:
+                BRIDGE_LOG.replace(BRIDGE_LOG.with_name(BRIDGE_LOG.name + ".1"))
+        except FileNotFoundError:
+            pass
         with BRIDGE_LOG.open("a", encoding="utf-8") as handle:
             handle.write(f"[{datetime.now(timezone.utc).isoformat()}] {line}\n")
     except OSError:
@@ -1586,6 +1594,7 @@ def serialize_skeet(
         "quoted_skeet": serialize_quoted(embed, viewer_did),
         "reply_context": None,
         "reply_to_id": str(reply_parent.get("uri") or "") or None,
+        "reply_root_id": str(to_dict(reply.get("root")).get("uri") or "") or None,
         "lang": str(languages[0]) if languages else None,
         "is_reskeet": bool(reason_data),
         "reskeeted_by": reskeeted_by,
@@ -1611,14 +1620,22 @@ def skeet_has_search_media(skeet: dict[str, Any]) -> bool:
     return False
 
 
-def feed_items(response: Any) -> list[tuple[Any, Any]]:
-    items: list[tuple[Any, Any]] = []
+def feed_items(response: Any) -> list[tuple[Any, Any, Any]]:
+    """(post, reason, reply parent) for each feed entry.
+
+    Timeline-style responses include each reply's parent post. Keeping it
+    saves a getPosts round trip per page in attach_reply_contexts.
+    """
+    items: list[tuple[Any, Any, Any]] = []
     for item in list(field(response, "feed", []) or []) + list(field(response, "posts", []) or []):
         data = to_dict(item)
         if data.get("post"):
-            items.append((data["post"], data.get("reason")))
+            parent = to_dict(to_dict(data.get("reply")).get("parent"))
+            # Not-found and blocked parents have no author or record.
+            usable = parent if parent.get("uri") and parent.get("author") and parent.get("record") else None
+            items.append((data["post"], data.get("reason"), usable))
         elif data.get("uri"):
-            items.append((item, None))
+            items.append((item, None, None))
     return items
 
 
@@ -1629,10 +1646,12 @@ def serialize_feed(
     skeet_filter: Callable[[dict[str, Any]], bool] | None = None,
 ) -> dict[str, Any]:
     skeets: list[dict[str, Any]] = []
-    for skeet, reason in feed_items(response):
+    for skeet, reason, parent in feed_items(response):
         skeet = serialize_skeet(skeet, viewer_did, bookmarked_uris, reason)
         if skeet_filter and not skeet_filter(skeet):
             continue
+        if parent is not None and skeet.get("reply_to_id") == parent.get("uri"):
+            skeet["reply_context"] = embedded_skeet(parent, viewer_did)
         skeets.append(skeet)
     return {"skeets": skeets, "next_cursor": result_cursor(response)}
 
@@ -1644,8 +1663,6 @@ def serialize_list(item: Any) -> dict[str, Any]:
         "name": str(data.get("name") or ""),
         "description": str(data.get("description") or ""),
         "member_count": as_int(data.get("list_item_count")),
-        "subscriber_count": as_int(data.get("list_item_count")),
-        "is_private": False,
         "uri": str(data.get("uri") or ""),
         "cid": str(data.get("cid") or ""),
         "purpose": str(data.get("purpose") or ""),
@@ -2810,10 +2827,8 @@ class Bridge:
             if uri and uri not in unique:
                 unique.append(uri)
         found: dict[str, Any] = {}
-        for start in range(0, len(unique), 25):
-            chunk = unique[start : start + 25]
-            if not chunk:
-                continue
+
+        async def fetch_chunk(chunk: list[str]) -> None:
             try:
                 response = await client.get_posts(chunk)
                 for skeet in field(response, "posts", []) or []:
@@ -2822,20 +2837,35 @@ class Bridge:
                         found[str(uri_value)] = skeet
             except Exception as exc:
                 log_event("fetch_skeets", safe_error_text(exc))
+
+        # getPosts takes 25 URIs; fetch the chunks in parallel.
+        chunks = [unique[start : start + 25] for start in range(0, len(unique), 25)]
+        await asyncio.gather(*(fetch_chunk(chunk) for chunk in chunks))
         return found
 
     async def attach_reply_contexts(
         self,
         skeets: list[dict[str, Any]],
         viewer: str | None,
+        known: dict[str, Any] | None = None,
     ) -> list[dict[str, Any]]:
-        """Embed each reply's parent so feeds can draw a connected thread."""
-        replies = [skeet for skeet in skeets if skeet.get("reply_to_id")]
+        """Embed each reply's parent so feeds can draw a connected thread.
+
+        Parents already attached (feed responses include them) or present in
+        ``known`` (post views by URI) are not fetched again.
+        """
+        replies = [
+            skeet for skeet in skeets
+            if skeet.get("reply_to_id") and not skeet.get("reply_context")
+        ]
         if not replies:
             return skeets
-        parents = await self.fetch_skeets(
-            [str(skeet["reply_to_id"]) for skeet in replies]
-        )
+        known = known or {}
+        missing = [
+            str(skeet["reply_to_id"]) for skeet in replies
+            if str(skeet["reply_to_id"]) not in known
+        ]
+        parents = {**known, **(await self.fetch_skeets(missing) if missing else {})}
         for skeet in replies:
             skeet["reply_context"] = embedded_skeet(
                 parents.get(skeet["reply_to_id"]), viewer
@@ -3978,7 +4008,13 @@ class Bridge:
             serialize_skeet(reply_post, viewer, bookmarks)
             for reply_post in page_posts
         ]
-        await self.attach_reply_contexts(page, viewer)
+        # Each reply's parent is the main post or another reply in this thread.
+        thread_posts = {
+            str(post["uri"]): post
+            for post in [main_skeet, *reply_posts]
+            if post and post.get("uri")
+        }
+        await self.attach_reply_contexts(page, viewer, known=thread_posts)
         next_offset = offset + REPLY_PAGE_SIZE
 
         # Action state for every reply in the thread, not just the current

@@ -720,7 +720,7 @@ struct QuotedSkeet: Hashable, Codable, Sendable {
     var urlString: String? {
         guard let statusID, !statusID.isEmpty else { return nil }
         let handle = authorHandle.trimmingCharacters(in: CharacterSet(charactersIn: "@"))
-        let skeetID = String(statusID.split(separator: "|", maxSplits: 1).first ?? Substring(statusID))
+        let skeetID = SkeetID.uri(statusID)
         let recordKey: String
         if skeetID.hasPrefix("at://") {
             recordKey = String(skeetID.split(separator: "/").last ?? Substring(skeetID))
@@ -749,6 +749,20 @@ enum SkeetText {
     }
 }
 
+/// Post IDs arrive as "uri|cid". Lookups and comparisons key on the URI.
+/// Nonisolated, so the archive store and mappers can use it off the main actor.
+enum SkeetID {
+    static func uri(_ id: String) -> String {
+        guard let bar = id.firstIndex(of: "|") else { return id }
+        return String(id[..<bar])
+    }
+
+    static func cid(_ id: String) -> String {
+        guard let bar = id.firstIndex(of: "|") else { return "" }
+        return String(id[id.index(after: bar)...])
+    }
+}
+
 struct Skeet: Identifiable, Hashable, Codable, Sendable {
     let id: String
     let statusID: String
@@ -773,6 +787,8 @@ struct Skeet: Identifiable, Hashable, Codable, Sendable {
     let languageCode: String?
     let linkFacets: [SkeetLinkFacet]
     let replyToID: String?
+    /// URI of the thread's top post, for replies. Used by "Mute thread".
+    let replyRootID: String?
     let replyToHandle: String?
     let linkURL: URL?
     let isSensitive: Bool
@@ -804,6 +820,7 @@ struct Skeet: Identifiable, Hashable, Codable, Sendable {
         languageCode: String? = nil,
         linkFacets: [SkeetLinkFacet] = [],
         replyToID: String? = nil,
+        replyRootID: String? = nil,
         replyToHandle: String? = nil,
         linkURL: URL? = nil,
         isSensitive: Bool = false,
@@ -831,6 +848,7 @@ struct Skeet: Identifiable, Hashable, Codable, Sendable {
         self.languageCode = languageCode
         self.linkFacets = linkFacets
         self.replyToID = replyToID
+        self.replyRootID = replyRootID
         self.replyToHandle = replyToHandle
         self.linkURL = linkURL
         self.isSensitive = isSensitive
@@ -860,6 +878,7 @@ struct Skeet: Identifiable, Hashable, Codable, Sendable {
         case languageCode
         case linkFacets
         case replyToID
+        case replyRootID
         case replyToHandle
         case linkURL
         case isSensitive
@@ -891,6 +910,7 @@ struct Skeet: Identifiable, Hashable, Codable, Sendable {
         let languageCode = try c.decodeIfPresent(String.self, forKey: .languageCode)
         let linkFacets = try c.decodeIfPresent([SkeetLinkFacet].self, forKey: .linkFacets) ?? []
         let replyToID = try c.decodeIfPresent(String.self, forKey: .replyToID)
+        let replyRootID = try c.decodeIfPresent(String.self, forKey: .replyRootID)
         let replyToHandle = try c.decodeIfPresent(String.self, forKey: .replyToHandle)
         let linkURL = try c.decodeIfPresent(URL.self, forKey: .linkURL)
         let isSensitive = try c.decodeIfPresent(Bool.self, forKey: .isSensitive) ?? false
@@ -919,6 +939,7 @@ struct Skeet: Identifiable, Hashable, Codable, Sendable {
             languageCode: languageCode,
             linkFacets: linkFacets,
             replyToID: replyToID,
+            replyRootID: replyRootID,
             replyToHandle: replyToHandle,
             linkURL: linkURL,
             isSensitive: isSensitive,

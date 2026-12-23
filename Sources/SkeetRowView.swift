@@ -717,7 +717,10 @@ struct SkeetMoreMenu: View {
             .disabled(skeet.displayText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
 
             Button {
-                if MuteFilterStore.shared.add(kind: .thread, value: skeetReference) {
+                // Mute from the top so every reply in the conversation hides,
+                // not only replies to this post.
+                let root = skeet.replyRootID ?? skeet.replyToID ?? skeetReference
+                if MuteFilterStore.shared.add(kind: .thread, value: root) {
                     model.showToast("Thread muted")
                 }
             } label: {

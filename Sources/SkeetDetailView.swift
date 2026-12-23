@@ -46,7 +46,7 @@ struct SkeetDetailView: View {
     /// Ancestors of the current skeet, oldest first, so the direct parent sits
     /// right above the skeet.
     private var ancestorChain: [Skeet] {
-        let currentID = AppStore.canonicalSkeetID(current.id)
+        let currentID = SkeetID.uri(current.id)
 
         // The thread endpoint returns the full parent chain. Walk it from the
         // current post so every parent keeps its own reply_to_id link; store
@@ -57,11 +57,11 @@ struct SkeetDetailView: View {
             var cursor: Skeet = current
             for _ in 0..<detailAncestorLimit {
                 guard let rawParentID = cursor.replyToID, !rawParentID.isEmpty else { break }
-                let parentID = AppStore.canonicalSkeetID(rawParentID)
+                let parentID = SkeetID.uri(rawParentID)
                 guard !seen.contains(parentID),
                       let fetchedAncestor = fetched.first(where: {
-                          AppStore.canonicalSkeetID($0.id) == parentID
-                              || AppStore.canonicalSkeetID($0.statusID) == parentID
+                          SkeetID.uri($0.id) == parentID
+                              || SkeetID.uri($0.statusID) == parentID
                       }) else { break }
 
                 var display = fetchedAncestor
@@ -89,7 +89,7 @@ struct SkeetDetailView: View {
 
         for _ in 0..<detailAncestorLimit {
             if let rawParentID = cursor.replyToID, !rawParentID.isEmpty {
-                let parentID = AppStore.canonicalSkeetID(rawParentID)
+                let parentID = SkeetID.uri(rawParentID)
                 if !seen.contains(parentID) {
                     if let parent = store.skeet(withID: parentID) {
                         chain.append(parent)
@@ -99,7 +99,7 @@ struct SkeetDetailView: View {
                     }
 
                     if let context = cursor.replyContext,
-                       context.statusID.map(AppStore.canonicalSkeetID) == parentID,
+                       context.statusID.map(SkeetID.uri) == parentID,
                        let placeholder = context.placeholderSkeet(
                            account: store.profileAccount(for: context.authorHandle)
                        ) {
@@ -112,7 +112,7 @@ struct SkeetDetailView: View {
             if let context = cursor.replyContext,
                let rawID = context.statusID,
                !rawID.isEmpty {
-                let id = AppStore.canonicalSkeetID(rawID)
+                let id = SkeetID.uri(rawID)
                 if !seen.contains(id) {
                     if let parent = store.skeet(withID: id) {
                         chain.append(parent)

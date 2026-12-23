@@ -142,6 +142,9 @@ final class LiveDataController: ObservableObject {
     private let refreshFreshness: TimeInterval = 20
     private var accountListStates: [AccountListSource: AccountListState] = [:]
     private var isRecoveringBridge = false
+    /// Set while a signed-in user signs in to a different account, so a
+    /// failed attempt can end the old session cleanly.
+    private var isSwitchingAccount = false
     private var bridgeRestartDates: [Date] = []
 
     init(
@@ -305,6 +308,7 @@ final class LiveDataController: ObservableObject {
         guard !isLoggingIn else { return }
 
         isLoggingIn = true
+        beginAccountSwitchIfNeeded()
         loginError = nil
         loginMessage = nil
         lastError = nil
@@ -346,12 +350,7 @@ final class LiveDataController: ObservableObject {
                 model?.showToast(message)
             }
         } catch {
-            bridge.stop()
-            connected = false
-            isAuthenticated = false
-            status = .error(error.localizedDescription)
-            lastError = error.localizedDescription
-            loginError = error.localizedDescription
+            failLogin(error)
         }
 
         isLoggingIn = false
@@ -370,6 +369,7 @@ final class LiveDataController: ObservableObject {
 
         let requestedService = Self.normalizedService(service)
         isLoggingIn = true
+        beginAccountSwitchIfNeeded()
         loginError = nil
         loginMessage = nil
         lastError = nil
@@ -413,12 +413,7 @@ final class LiveDataController: ObservableObject {
                 fallbackService: requestedService
             )
         } catch {
-            bridge.stop()
-            connected = false
-            isAuthenticated = false
-            status = .error(error.localizedDescription)
-            lastError = error.localizedDescription
-            loginError = error.localizedDescription
+            failLogin(error)
         }
 
         isLoggingIn = false
@@ -488,6 +483,72 @@ final class LiveDataController: ObservableObject {
         }
     }
 
+    /// Signing in while already signed in replaces the session. Stop the old
+    /// one first: the minute loop would otherwise keep sending requests to a
+    /// helper with no session, and the old helper's in-flight replies could
+    /// land after the new account's data.
+    private func beginAccountSwitchIfNeeded() {
+        guard isAuthenticated else { return }
+        isSwitchingAccount = true
+        stopBackgroundTasks()
+        connected = false
+        // Fails the old session's pending requests now, before state is reset.
+        bridge.stop()
+        resetViewerState()
+        for context in allModels() {
+            context.resetForAccountChange()
+        }
+    }
+
+    private func failLogin(_ error: Error) {
+        bridge.stop()
+        connected = false
+        isAuthenticated = false
+        status = .error(error.localizedDescription)
+        lastError = error.localizedDescription
+        loginError = error.localizedDescription
+        if isSwitchingAccount {
+            // The old session is already gone. End it fully instead of
+            // leaving its timelines on screen behind the sign-in window.
+            isSwitchingAccount = false
+            resetViewerState()
+            store.endSession()
+        }
+    }
+
+    /// Drops state that belongs to the signed-in viewer: relationships,
+    /// list membership, mutes and blocks, staged posts, and freshness marks.
+    /// A new session must not inherit "follows you", mute, or block state, or
+    /// posts staged for the previous account's Home.
+    private func resetViewerState() {
+        stopBackgroundTasks()
+        requestsInFlight.removeAll()
+        resetPagination()
+        clearPendingHomeSkeets()
+        lastRefreshByFeed.removeAll()
+        hasLoadedNotifications = false
+        searchToken += 1
+        isLoadingSearch = false
+        loadingSavedSearchIDs.removeAll()
+        savedSearchTokens.removeAll()
+        accountListStates.removeAll()
+        profileConnectionsUsers.removeAll()
+        profileConnectionEntries.removeAll()
+        profileConnectionInfo.removeAll()
+        profileConnectionErrors.removeAll()
+        accountDetails.removeAll()
+        accountDetailsErrors.removeAll()
+        profileHeaderExtras.removeAll()
+        blockedSkeetIDsByDetail.removeAll()
+        detailAncestorsByID.removeAll()
+        unfollowerRecords = []
+        unfollowerError = nil
+        followerSnapshotInfo = .empty
+        ServerModerationStore.shared.clear()
+        windows?.closeAllAccountLists()
+        windows?.closeAllListManagementWindows()
+    }
+
     private func finishLogin(
         account: Account,
         cookies: [String: String],
@@ -524,14 +585,12 @@ final class LiveDataController: ObservableObject {
             currentOAuthDID = nil
             Self.clearOAuthAccount()
         }
-        searchToken += 1
-        isLoadingSearch = false
-        loadingSavedSearchIDs.removeAll()
-        savedSearchTokens.removeAll()
+        // Second sweep: drops anything the old session wrote while the
+        // switch was in progress (for example, its failed requests' errors).
+        resetViewerState()
+        isSwitchingAccount = false
         canRetrySavedSession = false
         connected = true
-        requestsInFlight.removeAll()
-        resetPagination()
         status = .connected
         lastError = nil
         loginError = nil
@@ -554,18 +613,14 @@ final class LiveDataController: ObservableObject {
             _ = try? await bridge.request(method: "oauth_clear", params: params, timeout: 30)
             Self.clearOAuthAccount()
         }
-        stopBackgroundTasks()
-        requestsInFlight.removeAll()
-        resetPagination()
-        clearPendingHomeSkeets()
-        hasLoadedNotifications = false
         bridge.stop()
+        resetViewerState()
+        for context in allModels() {
+            context.resetForAccountChange()
+        }
         authMode = .appPassword
         currentOAuthDID = nil
-        searchToken += 1
-        isLoadingSearch = false
-        loadingSavedSearchIDs.removeAll()
-        savedSearchTokens.removeAll()
+        isSwitchingAccount = false
         connected = false
         isAuthenticated = false
         status = .disconnected
@@ -573,17 +628,6 @@ final class LiveDataController: ObservableObject {
         loginMessage = nil
         loginError = nil
         Self.clearStoredCookies()
-        ServerModerationStore.shared.clear()
-        accountListStates.removeAll()
-        profileConnectionsUsers.removeAll()
-        profileConnectionEntries.removeAll()
-        profileConnectionInfo.removeAll()
-        profileConnectionErrors.removeAll()
-        accountDetails.removeAll()
-        accountDetailsErrors.removeAll()
-        profileHeaderExtras.removeAll()
-        windows?.closeAllAccountLists()
-        windows?.closeAllListManagementWindows()
         store.resetForLogout()
     }
 
@@ -932,10 +976,21 @@ final class LiveDataController: ObservableObject {
     private func pruneEphemeralCaches() {
         let maximumFeedEntries = 120
         let maximumAccountEntries = 80
+        let inUse = cacheKeysInUse()
+        let refreshed = lastRefreshByFeed
 
+        // Evict the least recently refreshed entries first. Dictionary order
+        // is arbitrary, so evicting "the first n keys" could drop the open
+        // feed's cursor and hide its "Load more" row.
+        func recency(_ key: String) -> Date {
+            refreshed[key] ?? refreshed["profile-\(key.lowercased())"] ?? .distantPast
+        }
         func prune<Value>(_ dictionary: inout [String: Value], limit: Int) {
             guard dictionary.count > limit else { return }
-            for key in Array(dictionary.keys).prefix(dictionary.count - limit) {
+            let evictable = dictionary.keys
+                .filter { !inUse.contains($0.lowercased()) }
+                .sorted { recency($0) < recency($1) }
+            for key in evictable.prefix(dictionary.count - limit) {
                 dictionary.removeValue(forKey: key)
             }
         }
@@ -949,6 +1004,41 @@ final class LiveDataController: ObservableObject {
         prune(&profileConnectionEntries, limit: maximumAccountEntries)
         prune(&profileConnectionInfo, limit: maximumAccountEntries)
         prune(&profileConnectionErrors, limit: maximumAccountEntries)
+    }
+
+    /// Lowercased cache keys that must survive pruning: top-level feeds,
+    /// what each window shows, and anything a request is still filling.
+    private func cacheKeysInUse() -> Set<String> {
+        var keys: Set<String> = ["home", "following", "bookmarks", "conversations", "lists"]
+        for filter in NotificationFilter.allCases {
+            keys.insert(Self.notificationFeed(filter).lowercased())
+        }
+        for key in requestsInFlight {
+            keys.insert(key.lowercased())
+            if key.hasPrefix("more-") {
+                keys.insert(String(key.dropFirst(5)).lowercased())
+            }
+        }
+        for (feed, page) in pagination where page.isLoadingMore {
+            keys.insert(feed.lowercased())
+        }
+        for context in allModels() {
+            if let feed = activeFeedKey(model: context) {
+                keys.insert(feed.lowercased())
+            }
+            let shown = [
+                context.selectedProfile,
+                context.selectedAboutAccount,
+                context.selectedProfileConnections?.account
+            ].compactMap { $0 }
+            for account in shown {
+                keys.insert(account.handle.lowercased())
+                for tab in ProfileTab.allCases {
+                    keys.insert(Self.profileFeed(handle: account.handle, tab: tab))
+                }
+            }
+        }
+        return keys
     }
 
     func pendingCount(following: Bool) -> Int {
@@ -1011,11 +1101,11 @@ final class LiveDataController: ObservableObject {
         let currentVisible = following
             ? store.followingTimeline()
             : store.homeTimeline()
-        let currentIDs = Set(currentVisible.map { AppStore.canonicalSkeetID($0.id) })
+        let currentIDs = Set(currentVisible.map { SkeetID.uri($0.id) })
         let raw = following ? store.followingSkeets : store.homeSkeets
         let prospective = store.visibleSkeets(pending + raw)
         let count = prospective.filter {
-            !currentIDs.contains(AppStore.canonicalSkeetID($0.id))
+            !currentIDs.contains(SkeetID.uri($0.id))
         }.count
         if following {
             pendingFollowingSkeets = pending
@@ -1067,10 +1157,25 @@ final class LiveDataController: ObservableObject {
     private func initializePagination(feed: String, cursor: String?) {
         if var page = pagination[feed] {
             page.isLoadingMore = false
+            // A feed that had ended (or was cut at the cap) resumes from the
+            // refresh's cursor. A live cursor is kept so loaded pages stay.
+            if page.nextCursor == nil {
+                page.nextCursor = cursor
+            }
             pagination[feed] = page
         } else {
             pagination[feed] = FeedPagination(nextCursor: cursor)
         }
+    }
+
+    /// Cursor to keep after a "load more" page. The feed ends when the server
+    /// sends no cursor, or when a page added nothing and the cursor did not
+    /// move (a server stuck on one page). A page of only duplicates with a
+    /// moving cursor keeps paging: ending there hid the rest of the feed.
+    private static func continuationCursor(requested: String?, next: String?, added: Int) -> String? {
+        guard let next, !next.isEmpty else { return nil }
+        if added == 0, next == requested { return nil }
+        return next
     }
 
     private func beginLoadingMore(feed: String) -> Bool {
@@ -1306,6 +1411,34 @@ final class LiveDataController: ObservableObject {
         }.value
     }
 
+    /// Walks a cursor-paged bridge method for archive and CSV export. Each
+    /// mapped page goes to `onPage`. Stops on an empty page, a missing or
+    /// repeated cursor, or after `maxPages` requests.
+    /// - Returns: True when it stopped at the page cap with pages left.
+    private func forEachPage<Item: Sendable>(
+        method: String,
+        params: [String: Any],
+        maxPages: Int,
+        timeout: TimeInterval,
+        map: @escaping @Sendable (Any) throws -> [Item],
+        onPage: ([Item]) -> Void
+    ) async throws -> Bool {
+        var cursor: String?
+        for _ in 0..<maxPages {
+            try Task.checkCancellation()
+            var pageParams = params
+            if let cursor { pageParams["cursor"] = cursor }
+            let result = try await bridge.request(method: method, params: pageParams, timeout: timeout)
+            try Task.checkCancellation()
+            let page = try await Self.mapOffMain(result, map)
+            onPage(page)
+            let next = LiveMapper.nextCursor(from: result)
+            if page.isEmpty || next == nil || next == cursor { return false }
+            cursor = next
+        }
+        return true
+    }
+
     nonisolated private static func mapSkeets(_ result: Any) async throws -> [Skeet] {
         try await mapOffMain(result) { try LiveMapper.skeets(from: $0) }
     }
@@ -1443,7 +1576,11 @@ final class LiveDataController: ObservableObject {
                 : store.appendHomeSkeets(skeets)
             finishLoadingMore(
                 feed: feed,
-                cursor: added > 0 ? LiveMapper.nextCursor(from: result) : nil
+                cursor: Self.continuationCursor(
+                    requested: cursor,
+                    next: LiveMapper.nextCursor(from: result),
+                    added: added
+                )
             )
             lastError = nil
         } catch {
@@ -1598,7 +1735,11 @@ final class LiveDataController: ObservableObject {
             )
             finishLoadingMore(
                 feed: feed,
-                cursor: added > 0 ? LiveMapper.nextCursor(from: result) : nil
+                cursor: Self.continuationCursor(
+                    requested: cursor,
+                    next: LiveMapper.nextCursor(from: result),
+                    added: added
+                )
             )
             lastError = nil
         } catch {
@@ -1761,7 +1902,11 @@ final class LiveDataController: ObservableObject {
             }
             finishLoadingMore(
                 feed: feed,
-                cursor: added > 0 ? LiveMapper.nextCursor(from: result) : nil
+                cursor: Self.continuationCursor(
+                    requested: cursor,
+                    next: LiveMapper.nextCursor(from: result),
+                    added: added
+                )
             )
             lastError = nil
         } catch {
@@ -1960,57 +2105,28 @@ final class LiveDataController: ObservableObject {
         var partial = false
 
         do {
-            var cursor: String?
-            var pages = 0
-            while pages < 20 {
-                try Task.checkCancellation()
-                var params: [String: Any] = [
-                    "handle": handle,
-                    "skeet_type": "skeets",
-                    "count": 100
-                ]
-                if let cursor { params["cursor"] = cursor }
-                let result = try await bridge.request(
-                    method: "profile_skeets",
-                    params: params,
-                    timeout: 40
-                )
-                try Task.checkCancellation()
-                let page = try await Self.mapOffMain(result) {
-                    try LiveMapper.skeets(from: $0)
-                }
-                if !page.isEmpty {
-                    SkeetArchiveStore.shared.upsert(skeets: page)
-                    skeetCount += page.count
-                }
-                let next = LiveMapper.nextCursor(from: result)
-                if page.isEmpty || next == nil || next == cursor { break }
-                cursor = next
-                pages += 1
-                if pages >= 20 { partial = true }
+            let moreSkeets = try await forEachPage(
+                method: "profile_skeets",
+                params: ["handle": handle, "skeet_type": "skeets", "count": 100],
+                maxPages: 20,
+                timeout: 40,
+                map: { try LiveMapper.skeets(from: $0) }
+            ) { page in
+                guard !page.isEmpty else { return }
+                SkeetArchiveStore.shared.upsert(skeets: page)
+                skeetCount += page.count
             }
+            if moreSkeets { partial = true }
 
             if isOwnAccount(account), account.id.hasPrefix("did:") {
                 for tab in ["followers", "following"] {
-                    try Task.checkCancellation()
-                    var cursor: String?
-                    var pages = 0
-                    while pages < 10 {
-                        var params: [String: Any] = [
-                            "handle": account.id,
-                            "tab": tab,
-                            "count": 100
-                        ]
-                        if let cursor { params["cursor"] = cursor }
-                        let result = try await bridge.request(
-                            method: "profile_connections",
-                            params: params,
-                            timeout: 40
-                        )
-                        try Task.checkCancellation()
-                        let users = try await Self.mapOffMain(result) {
-                            try LiveMapper.users(from: $0)
-                        }
+                    let moreUsers = try await forEachPage(
+                        method: "profile_connections",
+                        params: ["handle": account.id, "tab": tab, "count": 100],
+                        maxPages: 10,
+                        timeout: 40,
+                        map: { try LiveMapper.users(from: $0) }
+                    ) { users in
                         for user in users {
                             SkeetArchiveStore.shared.upsert(account: user)
                             SkeetArchiveStore.shared.recordRelationship(
@@ -2022,12 +2138,8 @@ final class LiveDataController: ObservableObject {
                             )
                             connectionCount += 1
                         }
-                        let next = LiveMapper.nextCursor(from: result)
-                        if users.isEmpty || next == nil || next == cursor { break }
-                        cursor = next
-                        pages += 1
-                        if pages >= 10 { partial = true }
                     }
+                    if moreUsers { partial = true }
                 }
             }
 
@@ -2058,30 +2170,13 @@ final class LiveDataController: ObservableObject {
 
         do {
             var skeets: [Skeet] = []
-            var cursor: String?
-            var pages = 0
-            while pages < 20 {
-                try Task.checkCancellation()
-                var params: [String: Any] = [
-                    "handle": handle,
-                    "skeet_type": "skeets",
-                    "count": 100
-                ]
-                if let cursor { params["cursor"] = cursor }
-                let result = try await bridge.request(
-                    method: "profile_skeets",
-                    params: params,
-                    timeout: 60
-                )
-                let page = try await Self.mapOffMain(result) {
-                    try LiveMapper.skeets(from: $0)
-                }
-                skeets.append(contentsOf: page)
-                let next = LiveMapper.nextCursor(from: result)
-                if page.isEmpty || next == nil || next == cursor { break }
-                cursor = next
-                pages += 1
-            }
+            _ = try await forEachPage(
+                method: "profile_skeets",
+                params: ["handle": handle, "skeet_type": "skeets", "count": 100],
+                maxPages: 20,
+                timeout: 60,
+                map: { try LiveMapper.skeets(from: $0) }
+            ) { skeets.append(contentsOf: $0) }
 
             try Task.checkCancellation()
             guard !skeets.isEmpty else {
@@ -2130,30 +2225,13 @@ final class LiveDataController: ObservableObject {
 
         do {
             var accounts: [Account] = []
-            var cursor: String?
-            var pages = 0
-            while pages < 20 {
-                try Task.checkCancellation()
-                var params: [String: Any] = [
-                    "handle": handle,
-                    "tab": label,
-                    "count": 100
-                ]
-                if let cursor { params["cursor"] = cursor }
-                let result = try await bridge.request(
-                    method: "profile_connections",
-                    params: params,
-                    timeout: 60
-                )
-                let users = try await Self.mapOffMain(result) {
-                    try LiveMapper.users(from: $0)
-                }
-                accounts.append(contentsOf: users)
-                let next = LiveMapper.nextCursor(from: result)
-                if users.isEmpty || next == nil || next == cursor { break }
-                cursor = next
-                pages += 1
-            }
+            _ = try await forEachPage(
+                method: "profile_connections",
+                params: ["handle": handle, "tab": label, "count": 100],
+                maxPages: 20,
+                timeout: 60,
+                map: { try LiveMapper.users(from: $0) }
+            ) { accounts.append(contentsOf: $0) }
 
             try Task.checkCancellation()
             guard !accounts.isEmpty else {
@@ -2259,7 +2337,11 @@ final class LiveDataController: ObservableObject {
             let added = store.appendBookmarks(skeets)
             finishLoadingMore(
                 feed: feed,
-                cursor: added > 0 ? LiveMapper.nextCursor(from: result) : nil
+                cursor: Self.continuationCursor(
+                    requested: cursor,
+                    next: LiveMapper.nextCursor(from: result),
+                    added: added
+                )
             )
             lastError = nil
         } catch {
@@ -2387,7 +2469,11 @@ final class LiveDataController: ObservableObject {
             let added = store.appendNotifications(items, filter: filter)
             finishLoadingMore(
                 feed: feed,
-                cursor: added > 0 ? LiveMapper.nextCursor(from: result) : nil
+                cursor: Self.continuationCursor(
+                    requested: cursor,
+                    next: LiveMapper.nextCursor(from: result),
+                    added: added
+                )
             )
             lastError = nil
         } catch {
@@ -2628,7 +2714,11 @@ final class LiveDataController: ObservableObject {
             let added = store.appendListSkeets(listID: list.id, skeets: skeets)
             finishLoadingMore(
                 feed: feed,
-                cursor: added > 0 ? LiveMapper.nextCursor(from: result) : nil
+                cursor: Self.continuationCursor(
+                    requested: cursor,
+                    next: LiveMapper.nextCursor(from: result),
+                    added: added
+                )
             )
             lastError = nil
         } catch {
@@ -2758,9 +2848,9 @@ final class LiveDataController: ObservableObject {
                 ? store.appendSearchAccounts(results.accounts)
                 : store.appendSearchSkeets(results.skeets)
             let nextCursor = LiveMapper.nextCursor(from: result)
-            // Media filters generic search_posts pages locally, so a page can
-            // have zero matches. Keep its cursor to keep paging.
-            let pageCursor = tab == .media ? nextCursor : (added > 0 ? nextCursor : nil)
+            // Media filters search_posts pages locally, so a page can have
+            // zero matches; it keeps paging while the cursor moves.
+            let pageCursor = Self.continuationCursor(requested: cursor, next: nextCursor, added: added)
             finishLoadingMore(feed: feed, cursor: pageCursor)
             lastError = nil
         } catch {
@@ -2847,7 +2937,7 @@ final class LiveDataController: ObservableObject {
             }
             let added = store.appendSavedSearchSkeets(results.skeets, for: id)
             let nextCursor = LiveMapper.nextCursor(from: result)
-            let pageCursor = added > 0 ? nextCursor : nil
+            let pageCursor = Self.continuationCursor(requested: cursor, next: nextCursor, added: added)
             finishLoadingMore(feed: feed, cursor: pageCursor)
             lastError = nil
         } catch {
@@ -2966,8 +3056,7 @@ final class LiveDataController: ObservableObject {
             "uri,cid,author_handle,created_at,text,permalink,like_count,reskeet_count,reply_count,deleted_at"
         ]
         for skeet in skeets {
-            let parts = skeet.statusID.split(separator: "|", maxSplits: 1)
-            let cid = parts.count > 1 ? String(parts[1]) : ""
+            let cid = SkeetID.cid(skeet.statusID)
             let rkey = skeet.id.split(separator: "/").last.map(String.init) ?? ""
             let permalink = "https://bsky.app/profile/\(skeet.author.handle)/post/\(rkey)"
             let fields = [
@@ -3033,7 +3122,7 @@ final class LiveDataController: ObservableObject {
     /// True when the store already has the full available parent chain. Detail
     /// payloads include ancestors, while feed rows only include a parent ID.
     private func hasCachedAncestorChain(for skeet: Skeet) -> Bool {
-        var seen: Set<String> = [AppStore.canonicalSkeetID(skeet.id)]
+        var seen: Set<String> = [SkeetID.uri(skeet.id)]
         var cursor = skeet
 
         for _ in 0..<detailAncestorLimit {
@@ -3041,7 +3130,7 @@ final class LiveDataController: ObservableObject {
                   !rawParentID.isEmpty else {
                 return true
             }
-            let parentID = AppStore.canonicalSkeetID(rawParentID)
+            let parentID = SkeetID.uri(rawParentID)
             guard !seen.contains(parentID),
                   let parent = store.skeet(withID: parentID) else {
                 return false
@@ -3173,8 +3262,8 @@ final class LiveDataController: ObservableObject {
             blockedSkeetIDsByDetail[skeet.id] = blockedIDs
             // Publish the full parent chain before any further state changes so
             // SkeetDetailView can render every ancestor, not just one level.
-            detailAncestorsByID[AppStore.canonicalSkeetID(skeet.id)] = mapped.ancestors
-            detailAncestorsByID[AppStore.canonicalSkeetID(mapped.skeet?.id ?? skeet.id)] = mapped.ancestors
+            detailAncestorsByID[SkeetID.uri(skeet.id)] = mapped.ancestors
+            detailAncestorsByID[SkeetID.uri(mapped.skeet?.id ?? skeet.id)] = mapped.ancestors
             let ancestorIDs = Set(mapped.ancestors.map(\.id))
             var persistedDetail: Skeet?
             var persistedAncestors: [Skeet] = []
@@ -3342,7 +3431,11 @@ final class LiveDataController: ObservableObject {
             }
             finishLoadingMore(
                 feed: feed,
-                cursor: added > 0 ? LiveMapper.nextCursor(from: result) : nil
+                cursor: Self.continuationCursor(
+                    requested: cursor,
+                    next: LiveMapper.nextCursor(from: result),
+                    added: added
+                )
             )
             lastError = nil
         } catch {
@@ -3456,7 +3549,11 @@ final class LiveDataController: ObservableObject {
             )
             finishLoadingMore(
                 feed: feed,
-                cursor: added > 0 ? LiveMapper.nextCursor(from: result) : nil
+                cursor: Self.continuationCursor(
+                    requested: cursor,
+                    next: LiveMapper.nextCursor(from: result),
+                    added: added
+                )
             )
             lastError = nil
         } catch {
@@ -4411,7 +4508,7 @@ enum LiveMapper {
         guard let dictionary = result as? [String: Any] else { return nil }
         if bool(dictionary["replies_truncated"]) { return nil }
         guard let raw = dictionary["reply_ids"] as? [String] else { return nil }
-        return Set(raw.map(canonicalReplyID))
+        return Set(raw.map(SkeetID.uri))
     }
 
     /// Fresh action state for every reply the thread endpoint returned,
@@ -4424,7 +4521,7 @@ enum LiveMapper {
         var states: [String: ReplyActionState] = [:]
         for item in rawStates {
             guard let id = string(item["id"]) else { continue }
-            states[canonicalReplyID(id)] = ReplyActionState(
+            states[SkeetID.uri(id)] = ReplyActionState(
                 replyCount: int(item["reply_count"]),
                 replyDisabled: bool(item["reply_disabled"]),
                 reskeetCount: int(item["reskeet_count"]),
@@ -4436,10 +4533,6 @@ enum LiveMapper {
             )
         }
         return states
-    }
-
-    static func canonicalReplyID(_ value: String) -> String {
-        value.split(separator: "|", maxSplits: 1).first.map(String.init) ?? value
     }
 
     static func detailSkeet(from result: Any) -> Skeet? {
@@ -4943,6 +5036,7 @@ enum LiveMapper {
             languageCode: string(dictionary["lang"]),
             linkFacets: linkFacets(from: dictionary["link_facets"]),
             replyToID: string(dictionary["reply_to_id"]),
+            replyRootID: string(dictionary["reply_root_id"]),
             replyToHandle: string(dictionary["reply_to_handle"]),
             isSensitive: bool(dictionary["is_sensitive"]),
             isBlocked: bool(dictionary["is_blocked"])
