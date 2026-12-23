@@ -311,7 +311,33 @@ enum ComposeMedia {
             "media_kind": kind.rawValue
         ]
 
-        if kind.isPlayable {
+        if kind == .gif {
+            // Bluesky posts GIFs as video. Convert here, keeping each frame's
+            // delay, rather than letting the timing be lost.
+            let url = FileManager.default.temporaryDirectory
+                .appendingPathComponent("SunsetMedia", isDirectory: true)
+                .appendingPathComponent(UUID().uuidString)
+                .appendingPathExtension("mp4")
+            do {
+                try FileManager.default.createDirectory(
+                    at: url.deletingLastPathComponent(),
+                    withIntermediateDirectories: true
+                )
+                try GIFVideoEncoder.encode(source.data, to: url)
+                try? FileManager.default.setAttributes(
+                    [.posixPermissions: 0o600],
+                    ofItemAtPath: url.path
+                )
+            } catch {
+                try? FileManager.default.removeItem(at: url)
+                payload["error"] = "This GIF could not be converted for posting."
+                return payload
+            }
+            payload["mime_type"] = "video/mp4"
+            payload["path"] = url.path
+            payload["filename"] = (filename as NSString).deletingPathExtension + ".mp4"
+            payload["temporary"] = true
+        } else if kind.isPlayable {
             guard let url = writeTemporaryMedia(
                 data: source.data,
                 filename: filename,

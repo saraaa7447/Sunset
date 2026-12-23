@@ -1347,7 +1347,7 @@ def created_media(uploaded: list[dict[str, Any]], author_did: str) -> list[dict[
         if item.get("kind") == "video":
             base = f"https://video.bsky.app/watch/{author_did}/{cid}"
             entry = {
-                "kind": "video",
+                "kind": "gif" if item.get("presentation") == "gif" else "video",
                 "cid": cid,
                 "thumbnail_url": f"{base}/thumbnail.jpg",
                 "playback_url": f"{base}/playlist.m3u8",
@@ -4753,6 +4753,11 @@ class Bridge:
         if isinstance(media, dict):
             media = [media]
         items = [to_dict(item) for item in list(media) if item]
+        for item in items:
+            # The app could not prepare this attachment (e.g. a GIF that did
+            # not convert); say why rather than "could not be read".
+            if item.get("error"):
+                raise RuntimeError(str(item["error"]))
         if len(items) > 4:
             raise RuntimeError("Bluesky allows up to four photos per skeet.")
         videos = [
@@ -4960,10 +4965,11 @@ class Bridge:
 
             kind = str(item.get("kind") or item.get("media_kind") or "image").lower()
             is_video = kind in {"video", "gif"}
-            if kind == "video":
-                # Use Bluesky's video service for real videos (supports large files
-                # and server-side processing). Fall back to repo upload_blob if the
-                # video service is unavailable.
+            if is_video:
+                # Use Bluesky's video service for videos, and for GIFs, which the
+                # app sends as an MP4 (supports large files and server-side
+                # processing). Fall back to repo upload_blob if the video
+                # service is unavailable.
                 name = str(item.get("filename") or item.get("name") or Path(path_text).name or "video.mp4")
                 mime_type = str(item.get("mime_type") or item.get("mimeType") or "video/mp4")
                 try:
@@ -4992,6 +4998,8 @@ class Bridge:
             uploaded.append(
                 {
                     "kind": "video" if is_video else "image",
+                    # Bluesky plays these looped and silent, like a GIF.
+                    "presentation": "gif" if kind == "gif" else None,
                     "blob": blob,
                     "alt": str(item.get("alt_text") or item.get("alt") or ""),
                     "aspect_ratio": aspect,
@@ -5030,8 +5038,9 @@ class Bridge:
             video = videos[0]
             return models.AppBskyEmbedVideo.Main(
                 video=video["blob"],
-                alt=video["alt"],
+                alt=video["alt"] or None,
                 aspect_ratio=video["aspect_ratio"],
+                presentation=video.get("presentation"),
             )
         if images:
             return models.AppBskyEmbedImages.Main(

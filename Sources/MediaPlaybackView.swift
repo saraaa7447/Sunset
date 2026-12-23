@@ -374,17 +374,25 @@ struct InlineVideoView: View {
                     model: model,
                     isHovered: isHovered,
                     videoGravity: width == nil ? .resizeAspectFill : .resizeAspect,
-                    playHelp: media.kind == .gif ? "Play GIF" : "Play video"
+                    isGIF: media.kind == .gif
                 )
+            } else if media.kind == .gif {
+                // The whole box starts a GIF, as it pauses and resumes it.
+                playGlyph
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .contentShape(Rectangle())
+                    .onTapGesture(perform: startPlayback)
+                    .help("Play GIF")
             } else {
                 Button(action: startPlayback) {
                     playGlyph
                 }
                 .buttonStyle(.plain)
-                .help(media.kind == .gif ? "Play GIF" : "Play video")
+                .help("Play video")
             }
 
-            if media.kind == .gif {
+            // Marks a GIF until it plays; once playing it shows nothing.
+            if media.kind == .gif, model == nil {
                 Text("GIF")
                     .font(Theme.inter(9, weight: .bold))
                     .foregroundColor(.white)
@@ -490,10 +498,11 @@ private struct InlineVideoSurface: View {
     @ObservedObject var model: MediaPlayerModel
     let isHovered: Bool
     let videoGravity: AVLayerVideoGravity
-    let playHelp: String
+    /// GIFs show no controls or play button: clicking pauses and resumes.
+    let isGIF: Bool
 
     private var showsControls: Bool {
-        isHovered || !model.isPlaying || model.isScrubbing
+        !isGIF && (isHovered || !model.isPlaying || model.isScrubbing)
     }
 
     var body: some View {
@@ -516,7 +525,7 @@ private struct InlineVideoSurface: View {
                 .foregroundColor(.white.opacity(0.8))
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(Color.black.opacity(0.55))
-            } else if !model.isPlaying && !isHovered {
+            } else if !isGIF, !model.isPlaying, !isHovered {
                 Button(action: model.play) {
                     Image(systemName: "play.fill")
                         .font(.system(size: 22, weight: .semibold))
@@ -525,7 +534,7 @@ private struct InlineVideoSurface: View {
                         .background(Circle().fill(.black.opacity(0.58)))
                 }
                 .buttonStyle(.plain)
-                .help(playHelp)
+                .help("Play video")
             }
         }
         .overlay(alignment: .bottom) {
@@ -576,7 +585,8 @@ struct ViewerVideoView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .overlay(alignment: .bottom) {
-            if !model.didFail {
+            // GIFs play without controls; clicking pauses and resumes.
+            if !model.didFail, media.kind != .gif {
                 VStack(spacing: 0) {
                     VideoControlsOverlay(model: model)
                         .padding(.horizontal, 20)
