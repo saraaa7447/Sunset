@@ -209,6 +209,13 @@ private final class PlayerContainerView: NSView {
         super.layout()
         playerLayer.frame = bounds
     }
+
+    /// Display only. Letting the layer view take the mouse hid it from
+    /// SwiftUI, so hovering a playing video never showed its controls and
+    /// clicks on the picture did nothing.
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        nil
+    }
 }
 
 private struct PlayerLayerView: NSViewRepresentable {
@@ -358,28 +365,17 @@ struct InlineVideoView: View {
     @State private var isHovered = false
     @Environment(\.scenePhase) private var scenePhase
 
-    private var showsControls: Bool {
-        guard let model else { return false }
-        return isHovered || !model.isPlaying || model.isScrubbing
-    }
-
     var body: some View {
         ZStack {
             thumbnail
 
             if let model {
-                PlayerLayerView(
-                    player: model.player,
-                    videoGravity: width == nil ? .resizeAspectFill : .resizeAspect
+                InlineVideoSurface(
+                    model: model,
+                    isHovered: isHovered,
+                    videoGravity: width == nil ? .resizeAspectFill : .resizeAspect,
+                    playHelp: media.kind == .gif ? "Play GIF" : "Play video"
                 )
-
-                if model.didFail {
-                    videoUnavailable
-                } else {
-                    if !model.isPlaying && !isHovered {
-                        playButton { model.play() }
-                    }
-                }
             } else {
                 Button(action: startPlayback) {
                     playGlyph
@@ -388,7 +384,7 @@ struct InlineVideoView: View {
                 .help(media.kind == .gif ? "Play GIF" : "Play video")
             }
 
-            if media.kind == .gif, model == nil {
+            if media.kind == .gif {
                 Text("GIF")
                     .font(Theme.inter(9, weight: .bold))
                     .foregroundColor(.white)
@@ -404,19 +400,13 @@ struct InlineVideoView: View {
         .frame(maxWidth: width == nil ? .infinity : nil)
         .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
         .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .onHover { isHovered = $0 }
-        .overlay(alignment: .topLeading) {
-            if media.kind == .gif, model != nil {
-                Text("GIF")
-                    .font(Theme.inter(9, weight: .bold))
-                    .foregroundColor(.white)
-                    .padding(.horizontal, 6)
-                    .frame(height: 19)
-                    .background(Capsule().fill(.black.opacity(0.62)))
-                    .padding(8)
-                    .allowsHitTesting(false)
+        // An AppKit tracking area reports the pointer over the video layer
+        // too, which SwiftUI's onHover did not.
+        .background(
+            HoverTrackingView { hovering in
+                if isHovered != hovering { isHovered = hovering }
             }
-        }
+        )
         .overlay(alignment: .topTrailing) {
             if let onOpen {
                 Button(action: onOpen) {
@@ -433,14 +423,6 @@ struct InlineVideoView: View {
                 .help("Open video")
             }
         }
-        .overlay(alignment: .bottom) {
-            if let model, showsControls, !model.didFail {
-                VideoControlsOverlay(model: model, compact: true)
-                    .padding(8)
-                    .transition(.opacity)
-            }
-        }
-        .animation(.easeOut(duration: 0.15), value: showsControls)
         .onDisappear {
             stopAndRelease()
         }
@@ -480,14 +462,6 @@ struct InlineVideoView: View {
             .background(Circle().fill(.black.opacity(0.58)))
     }
 
-    private func playButton(action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            playGlyph
-        }
-        .buttonStyle(.plain)
-        .help(media.kind == .gif ? "Play GIF" : "Play video")
-    }
-
     @MainActor
     private func startPlayback() {
         guard let url = media.playbackURL else { return }
@@ -508,17 +482,60 @@ struct InlineVideoView: View {
         InlinePlaybackCoordinator.shared.deactivate(model)
         self.model = nil
     }
+}
 
-    private var videoUnavailable: some View {
-        VStack(spacing: 6) {
-            Image(systemName: "exclamationmark.triangle")
-                .font(.system(size: 24, weight: .light))
-            Text("Video unavailable")
-                .font(Theme.inter(12, weight: .semibold))
+/// The playing state of an inline video. It observes the player, so the
+/// controls follow play, pause and the end of the video, not just hover.
+private struct InlineVideoSurface: View {
+    @ObservedObject var model: MediaPlayerModel
+    let isHovered: Bool
+    let videoGravity: AVLayerVideoGravity
+    let playHelp: String
+
+    private var showsControls: Bool {
+        isHovered || !model.isPlaying || model.isScrubbing
+    }
+
+    var body: some View {
+        ZStack {
+            PlayerLayerView(player: model.player, videoGravity: videoGravity)
+                .contentShape(Rectangle())
+                // Clicking the picture plays and pauses, like the media viewer.
+                .onTapGesture {
+                    guard !model.didFail else { return }
+                    model.toggle()
+                }
+
+            if model.didFail {
+                VStack(spacing: 6) {
+                    Image(systemName: "exclamationmark.triangle")
+                        .font(.system(size: 24, weight: .light))
+                    Text("Video unavailable")
+                        .font(Theme.inter(12, weight: .semibold))
+                }
+                .foregroundColor(.white.opacity(0.8))
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(Color.black.opacity(0.55))
+            } else if !model.isPlaying && !isHovered {
+                Button(action: model.play) {
+                    Image(systemName: "play.fill")
+                        .font(.system(size: 22, weight: .semibold))
+                        .foregroundColor(.white)
+                        .frame(width: 56, height: 56)
+                        .background(Circle().fill(.black.opacity(0.58)))
+                }
+                .buttonStyle(.plain)
+                .help(playHelp)
+            }
         }
-        .foregroundColor(.white.opacity(0.8))
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(Color.black.opacity(0.55))
+        .overlay(alignment: .bottom) {
+            if showsControls, !model.didFail {
+                VideoControlsOverlay(model: model, compact: true)
+                    .padding(8)
+                    .transition(.opacity)
+            }
+        }
+        .animation(.easeOut(duration: 0.15), value: showsControls)
     }
 }
 
