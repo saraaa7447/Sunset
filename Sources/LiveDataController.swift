@@ -59,7 +59,9 @@ final class LiveDataController: ObservableObject {
     @Published private(set) var trends: [ExploreTrend] = []
     @Published private(set) var trendsError: String? = nil
     @Published private(set) var isLoadingConversation = false
-    @Published private(set) var isLoadingSkeetDetail = false
+    /// Canonical URIs of skeets whose detail is loading in the foreground.
+    /// Per skeet, so a slow load of one post never shows a spinner on another.
+    @Published private(set) var loadingDetailIDs: Set<String> = []
     /// Blocked thread nodes for each opened detail. The IDs come straight from
     /// Bluesky, so a saved copy cannot move the label to another skeet.
     @Published private(set) var blockedSkeetIDsByDetail: [String: Set<String>] = [:]
@@ -3173,28 +3175,61 @@ final class LiveDataController: ObservableObject {
         return chain
     }
 
+    /// The archive answers on a serial queue, behind any queued writes. Wait
+    /// briefly for it: the saved copy is only a placeholder until the network
+    /// replies, so a busy archive must not hold the request back.
+    private func archivedCopy(of skeet: Skeet) async -> SkeetArchiveStore.ArchivedSkeet? {
+        let id = skeet.id
+        let statusID = skeet.statusID
+        return await withCheckedContinuation { continuation in
+            let once = ResumeOnce(continuation)
+            Task.detached(priority: .userInitiated) {
+                var archived = await SkeetArchiveStore.shared.archivedSkeet(id: id)
+                if archived == nil, !statusID.isEmpty {
+                    archived = await SkeetArchiveStore.shared.archivedSkeet(id: statusID)
+                }
+                once.resume(archived)
+            }
+            Task.detached {
+                try? await Task.sleep(for: .seconds(2))
+                once.resume(nil)
+            }
+        }
+    }
+
+    func isLoadingDetail(for skeet: Skeet) -> Bool {
+        loadingDetailIDs.contains(SkeetID.uri(skeet.id))
+    }
+
     func loadSkeetDetail(_ skeet: Skeet, showLoading: Bool = true) async {
         let oldFeed = "replies-\(skeet.id)"
         let hadLoadedReplies = store.hasReplyThread(for: skeet)
-        guard connected, beginRequest("detail-\(skeet.id)") else { return }
+        // Keyed by the canonical URI: a placeholder (`uri|cid`) and the full
+        // post are the same request.
+        let canonicalID = SkeetID.uri(skeet.id)
+        let requestKey = "detail-\(canonicalID)"
+        guard connected, beginRequest(requestKey) else { return }
         if showLoading {
-            isLoadingSkeetDetail = true
+            loadingDetailIDs.insert(canonicalID)
         }
         defer {
             if showLoading {
-                isLoadingSkeetDetail = false
+                loadingDetailIDs.remove(canonicalID)
             }
-            endRequest("detail-\(skeet.id)")
+            endRequest(requestKey)
         }
 
         // Show the archived copy (including any deletion marker) immediately.
         // A tombstone does not stop the request, since replies can still exist.
-        var archived = await SkeetArchiveStore.shared.archivedSkeet(id: skeet.id)
-        if archived == nil, !skeet.statusID.isEmpty {
-            archived = await SkeetArchiveStore.shared.archivedSkeet(id: skeet.statusID)
-        }
-        if let archived {
-            var cached = archived.skeet
+        let archived = await archivedCopy(of: skeet)
+        // A full post passed in (not a `uri|cid` placeholder or a blocked
+        // stub) is at least as fresh as the archive, so keep its counts and
+        // only take a deletion marker from the archive.
+        let hasFullCopy = skeet.id != skeet.statusID
+            && !skeet.isBlocked
+            && skeet.author.handle != "blocked"
+        if let archived, !(hasFullCopy && archived.deletedAt == nil) {
+            var cached = hasFullCopy ? skeet : archived.skeet
             cached.deletedAt = archived.deletedAt
             cached.deletedReason = archived.deletedReason
             store.setDetailSkeet(cached)
@@ -3271,6 +3306,7 @@ final class LiveDataController: ObservableObject {
                 } else {
                     store.setDetailSkeet(detail)
                     store.replaceSkeet(id: skeet.id, with: detail)
+                    store.refreshNotificationSkeets(with: detail)
                     for context in allModels() {
                         context.skeetWasUpdated(oldID: skeet.id, skeet: detail)
                     }
@@ -3318,12 +3354,12 @@ final class LiveDataController: ObservableObject {
                     .subtracting(liveReplyIDs)
                 if !missing.isEmpty {
                     let reason = "Deleted from Bluesky"
-                    store.markRepliesDeleted(
+                    let marked = store.markRepliesDeleted(
                         skeetID: resolvedID,
                         missingIDs: missing,
                         reason: reason
                     )
-                    for id in missing {
+                    for id in marked {
                         SkeetArchiveStore.shared.markDeleted(
                             skeetID: id,
                             reason: reason
@@ -4144,6 +4180,11 @@ final class LiveDataController: ObservableObject {
             // A direct prepend shifts every row and makes the timeline jump.
             stageHomeSkeets([skeet], following: false)
             stageHomeSkeets([skeet], following: true)
+            // Show a reply in its parent's thread right away. Bluesky can take
+            // a moment to index it, and the parent's count must match.
+            if let replyTo, !replyTo.isEmpty {
+                store.addLocalReply(skeet, to: skeet.replyToID ?? SkeetID.uri(replyTo))
+            }
         }
 
         // Refreshing Home here would clear staged Home skeets while the user is
@@ -5111,5 +5152,25 @@ enum LiveMapper {
         }
 
         return Date()
+    }
+}
+
+/// Resumes a continuation with the first value offered and ignores the rest,
+/// for racing a slow call against a timeout. Synchronous lock/unlock only;
+/// closure-based locking inside async code hangs Swift 5.10 debug builds.
+final class ResumeOnce<Value: Sendable>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var continuation: CheckedContinuation<Value, Never>?
+
+    init(_ continuation: CheckedContinuation<Value, Never>) {
+        self.continuation = continuation
+    }
+
+    func resume(_ value: Value) {
+        lock.lock()
+        let pending = continuation
+        continuation = nil
+        lock.unlock()
+        pending?.resume(returning: value)
     }
 }

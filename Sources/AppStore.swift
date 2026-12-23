@@ -974,6 +974,19 @@ final class AppStore: ObservableObject {
         return merged.added
     }
 
+    /// Adds a reply posted from this app to its parent's thread and bumps the
+    /// parent's reply count, so the detail view shows it before Bluesky has
+    /// indexed it.
+    func addLocalReply(_ reply: Skeet, to parentID: String) {
+        let parent = SkeetID.uri(parentID)
+        guard !parent.isEmpty else { return }
+        let added = appendReplies(skeetID: parent, replies: [reply])
+        guard added > 0 else { return }
+        mutateSkeet(id: parent) { skeet in
+            skeet.replyCount += 1
+        }
+    }
+
     /// A background detail refresh should update the first page without
     /// throwing away pages the user already loaded. An empty refresh is also
     /// not proof that every reply disappeared, so keep the existing rows.
@@ -1038,32 +1051,39 @@ final class AppStore: ObservableObject {
     /// Marks replies that are gone from the server but still have a saved
     /// copy locally. The rows stay visible with the same "Deleted" badge the
     /// timeline uses.
+    /// - Returns: The IDs actually marked. Replies from the last few minutes
+    ///   are skipped: a reply just posted from this app can be missing from
+    ///   the thread until Bluesky indexes it.
+    @discardableResult
     func markRepliesDeleted(
         skeetID: String,
         missingIDs: Set<String>,
         reason: String = "Deleted from Bluesky"
-    ) {
-        guard !missingIDs.isEmpty else { return }
+    ) -> Set<String> {
+        guard !missingIDs.isEmpty else { return [] }
         let root = SkeetID.uri(skeetID)
         let keys = skeetReplies.keys.filter { SkeetID.uri($0) == root }
         let now = Date()
-        var changed = false
+        var marked: Set<String> = []
         for key in keys {
             guard var rows = skeetReplies[key] else { continue }
             for index in rows.indices {
                 let id = SkeetID.uri(rows[index].id)
-                guard missingIDs.contains(id), rows[index].deletedAt == nil else {
+                guard missingIDs.contains(id),
+                      rows[index].deletedAt == nil,
+                      now.timeIntervalSince(rows[index].date) > 300 else {
                     continue
                 }
                 rows[index].deletedAt = now
                 rows[index].deletedReason = reason
-                changed = true
+                marked.insert(id)
             }
             skeetReplies[key] = rows
         }
-        if changed {
+        if !marked.isEmpty {
             objectWillChange.send()
         }
+        return marked
     }
 
     /// Moves a cached reply thread when a detail request resolves an alias
@@ -1385,6 +1405,9 @@ final class AppStore: ObservableObject {
             if detail.id != detailKey { detailSkeets[detail.id] = detail }
             if updated == nil { updated = detail }
         }
+        if let notified = mutateNotificationSkeets(id: id, transform), updated == nil {
+            updated = notified
+        }
 
         if let updated {
             indexSkeet(updated)
@@ -1394,6 +1417,53 @@ final class AppStore: ObservableObject {
             rebuildSkeetIndex()
         }
         objectWillChange.send()
+    }
+
+    /// Notification rows keep their own copy of the subject skeet. Likes and
+    /// reskeets from the notification row or anywhere else must reach it, or
+    /// the row and the detail view show different state.
+    @discardableResult
+    private func mutateNotificationSkeets(
+        id: String,
+        _ transform: (inout Skeet) -> Void
+    ) -> Skeet? {
+        let canonical = SkeetID.uri(id)
+        func matchingIndices(_ items: [NotificationItem]) -> [Int] {
+            items.indices.filter { index in
+                guard let skeet = items[index].skeet else { return false }
+                return SkeetID.uri(skeet.id) == canonical
+            }
+        }
+
+        var updated: Skeet?
+        let allIndices = matchingIndices(notifications)
+        if !allIndices.isEmpty {
+            var items = notifications
+            for index in allIndices {
+                transform(&items[index].skeet!)
+                updated = items[index].skeet
+            }
+            notifications = items
+        }
+        for filter in Array(notificationsByFilter.keys) {
+            guard var items = notificationsByFilter[filter] else { continue }
+            let indices = matchingIndices(items)
+            guard !indices.isEmpty else { continue }
+            for index in indices {
+                transform(&items[index].skeet!)
+                if updated == nil { updated = items[index].skeet }
+            }
+            notificationsByFilter[filter] = items
+        }
+        return updated
+    }
+
+    /// Puts a freshly fetched skeet into the notification rows that show it.
+    func refreshNotificationSkeets(with skeet: Skeet) {
+        guard !skeet.isBlocked, skeet.author.handle != "blocked" else { return }
+        if mutateNotificationSkeets(id: skeet.id, { $0 = skeet }) != nil {
+            objectWillChange.send()
+        }
     }
 
     @discardableResult
@@ -1920,22 +1990,22 @@ final class AppStore: ObservableObject {
         from incoming: NotificationItem
     ) -> NotificationItem {
         var copy = item
+        // The refresh is authoritative for the subject skeet. Keeping the
+        // cached copy froze its counts at whatever they were when the
+        // notification first arrived, usually 0 for a new reply or mention.
+        // Cached reply rows may also hold the parent post as `skeet`.
         if let incomingSkeet = incoming.skeet {
-            // Cached reply rows may hold the parent post as `skeet`. The
-            // refresh is authoritative for the reply subject.
-            if copy.skeet == nil
-                || (copy.type == .reply && copy.skeet?.id != incomingSkeet.id) {
-                copy.skeet = incomingSkeet
-            }
+            copy.skeet = incomingSkeet
         }
         if !(incoming.replyText ?? "").isEmpty,
            copy.type == .reply || (copy.replyText ?? "").isEmpty {
             copy.replyText = incoming.replyText
         }
-        if copy.replyContext == nil, incoming.replyContext != nil {
+        if incoming.replyContext != nil {
             copy.replyContext = incoming.replyContext
         }
-        if incoming.groupedSkeets.count > copy.groupedSkeets.count {
+        if !incoming.groupedSkeets.isEmpty,
+           incoming.groupedSkeets.count >= copy.groupedSkeets.count {
             copy.groupedSkeets = incoming.groupedSkeets
         }
         if copy.type != incoming.type {

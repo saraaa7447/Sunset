@@ -156,11 +156,13 @@ struct NotificationsView: View {
         .background(Theme.contentBackground)
     }
 
+    /// The row's own copy is kept current by refreshes and by like/reskeet
+    /// changes, so the store is only searched for cache rows without one.
+    /// A store miss scans every cached feed, which was slow once per row.
     private func subjectSkeet(for item: NotificationItem) -> Skeet? {
-        guard let id = item.skeet?.statusID ?? item.skeet?.id ?? item.skeetID else {
-            return nil
-        }
-        return store.skeet(withID: id) ?? item.skeet
+        if let skeet = item.skeet { return skeet }
+        guard let id = item.skeetID else { return nil }
+        return store.skeet(withID: id)
     }
 
     private var emptyState: some View {
@@ -331,14 +333,40 @@ private struct NotificationRow: View {
                     }
                 }
                 .padding(.horizontal, 16)
-                .padding(.bottom, 12)
+                .padding(.bottom, actionSkeet == nil ? 12 : 4)
                 .contentShape(Rectangle())
                 .onTapGesture(perform: action)
+            }
+
+            if let skeet = actionSkeet {
+                HStack(spacing: 10) {
+                    Color.clear.frame(width: 44, height: 1)
+                    SkeetActionRow(skeet: skeet)
+                        .frame(maxWidth: 420, alignment: .leading)
+                    Spacer(minLength: 0)
+                }
+                .padding(.horizontal, 16)
+                .padding(.bottom, 8)
             }
         }
         .background(item.isRead ? Color.clear : Theme.accent.opacity(0.04))
         .rowHoverBackground(isHovered, opacity: 0.02)
         .onHover { isHovered = $0 }
+    }
+
+    /// Replies, mentions and quotes are posts by someone else that can be
+    /// answered, liked or reskeeted straight from the list.
+    private var actionSkeet: Skeet? {
+        guard [.reply, .mention, .quote].contains(item.type),
+              !item.hidesSkeetContent,
+              let skeet = subjectSkeet,
+              skeet.author.handle != "blocked",
+              !skeet.isBlocked,
+              // Mention rows also cover verification notices, which have no post.
+              skeet.id.hasPrefix("at://") else {
+            return nil
+        }
+        return skeet
     }
 
     @ViewBuilder

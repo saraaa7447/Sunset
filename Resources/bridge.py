@@ -4120,7 +4120,8 @@ class Bridge:
                     post_uris.append(str(parent_uri))
         skeets = await self.fetch_skeets(post_uris)
         for skeet in skeets.values():
-            author = to_dict(skeet.get("author"))
+            # fetch_skeets returns PostView models, not dicts.
+            author = to_dict(field(skeet, "author", None))
             author_did = str(author.get("did") or author.get("id") or "")
             if author_did and author_did not in related:
                 related[author_did] = author

@@ -31,7 +31,7 @@ struct SkeetDetailView: View {
     }
 
     private func retryReplies() {
-        guard !isWaitingForReplies, !live.isLoadingSkeetDetail else { return }
+        guard !isWaitingForReplies, !live.isLoadingDetail(for: current) else { return }
         isWaitingForReplies = true
         Task {
             await live.loadSkeetDetail(current)
@@ -234,7 +234,7 @@ struct SkeetDetailView: View {
                         .padding(.horizontal, 20)
                         .padding(.top, ancestors.isEmpty ? 4 : 12)
 
-                    let isLoadingReplies = live.isLoadingSkeetDetail || isWaitingForReplies
+                    let isLoadingReplies = live.isLoadingDetail(for: current) || isWaitingForReplies
                     let showRepliesSection = !replyList.isEmpty
                         || (loadedReplyCount == 0 && current.replyCount > 0)
 
