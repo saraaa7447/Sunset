@@ -77,18 +77,44 @@ final class SkeetArchiveStore {
         upsert(accounts: [account], seenAt: seenAt)
     }
 
-    func upsert(skeet: Skeet, seenAt: Date = Date()) {
-        upsert(skeets: [skeet], seenAt: seenAt)
+    func upsert(skeet: Skeet, viewerID: String? = nil, seenAt: Date = Date()) {
+        upsert(skeets: [skeet], viewerID: viewerID, seenAt: seenAt)
     }
 
     /// Writes every author and skeet in one queue task and transaction. Only
     /// `skeet.author` has a DID, quoted and reply authors stay in the skeet JSON.
-    func upsert(skeets: [Skeet], seenAt: Date = Date()) {
+    ///
+    /// `viewerID` is the account the skeets were loaded as. Their liked,
+    /// reskeeted and bookmarked state is recorded for that account; without it
+    /// no viewer state is written.
+    func upsert(skeets: [Skeet], viewerID: String? = nil, seenAt: Date = Date()) {
         guard !skeets.isEmpty else { return }
         let authors = uniqueAuthors(in: skeets)
         let now = Self.isoString(from: seenAt)
+        let viewer = Self.validViewerID(viewerID)
         queue.async { [weak self] in
-            self?.performUpsert(accounts: authors, skeets: skeets, now: now)
+            self?.performUpsert(accounts: authors, skeets: skeets, viewerID: viewer, now: now)
+        }
+    }
+
+    /// Records one account's own action state on a skeet, e.g. after a like,
+    /// reskeet or bookmark from this app.
+    func recordViewerState(
+        viewerID: String,
+        skeetID: String,
+        isLiked: Bool,
+        isReskeeted: Bool,
+        isBookmarked: Bool,
+        at date: Date = Date()
+    ) {
+        guard let viewer = Self.validViewerID(viewerID) else { return }
+        let id = SkeetID.uri(skeetID.trimmingCharacters(in: .whitespacesAndNewlines))
+        guard id.hasPrefix("at://") else { return }
+        let now = Self.isoString(from: date)
+        let state = ViewerState(isLiked: isLiked, isReskeeted: isReskeeted, isBookmarked: isBookmarked)
+        queue.async { [weak self] in
+            guard let self, self.db != nil else { return }
+            _ = self.writeViewerState(state, viewerID: viewer, skeetID: id, now: now)
         }
     }
 
@@ -96,7 +122,7 @@ final class SkeetArchiveStore {
         guard !accounts.isEmpty else { return }
         let now = Self.isoString(from: seenAt)
         queue.async { [weak self] in
-            self?.performUpsert(accounts: accounts, skeets: [], now: now)
+            self?.performUpsert(accounts: accounts, skeets: [], viewerID: nil, now: now)
         }
     }
 
@@ -138,13 +164,15 @@ final class SkeetArchiveStore {
         }
     }
 
-    /// Accepts a canonical AT URI or the `uri|cid` status alias.
-    func archivedSkeet(id: String) async -> ArchivedSkeet? {
+    /// Accepts a canonical AT URI or the `uri|cid` status alias. With a
+    /// `viewerID`, the copy carries that account's recorded action state.
+    func archivedSkeet(id: String, viewerID: String? = nil) async -> ArchivedSkeet? {
         let requested = id.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !requested.isEmpty else { return nil }
+        let viewer = Self.validViewerID(viewerID)
         return await withCheckedContinuation { continuation in
             queue.async { [weak self] in
-                continuation.resume(returning: self?.performFetch(id: requested))
+                continuation.resume(returning: self?.performFetch(id: requested, viewerID: viewer))
             }
         }
     }
@@ -584,6 +612,22 @@ final class SkeetArchiveStore {
         """)
         _ = exec("CREATE INDEX IF NOT EXISTS idx_relationships_owner_type ON relationships(owner_account_id, type);")
 
+        // Each account's own actions on a skeet. The skeets table keeps content
+        // shared by every account, so liked, reskeeted and bookmarked live here,
+        // one row per account and skeet. A row with nothing set is deleted.
+        _ = exec("""
+        CREATE TABLE IF NOT EXISTS viewer_states (
+            account_id TEXT NOT NULL,
+            skeet_id TEXT NOT NULL,
+            is_liked INTEGER NOT NULL DEFAULT 0,
+            is_reskeeted INTEGER NOT NULL DEFAULT 0,
+            is_bookmarked INTEGER NOT NULL DEFAULT 0,
+            updated_at TEXT NOT NULL,
+            PRIMARY KEY (account_id, skeet_id)
+        );
+        """)
+        _ = exec("CREATE INDEX IF NOT EXISTS idx_viewer_states_skeet ON viewer_states(skeet_id);")
+
         // Follower-snapshot bookkeeping. The columns and table are created if
         // missing, so relationship rows stay as they are.
         for statement in [
@@ -625,7 +669,12 @@ final class SkeetArchiveStore {
         }
     }
 
-    private nonisolated func performUpsert(accounts: [Account], skeets: [Skeet], now: String) {
+    private nonisolated func performUpsert(
+        accounts: [Account],
+        skeets: [Skeet],
+        viewerID: String?,
+        now: String
+    ) {
         guard let db, beginTransaction() else { return }
         var succeeded = true
 
@@ -651,6 +700,7 @@ final class SkeetArchiveStore {
 
         if succeeded {
             for skeet in skeets {
+                guard !Self.isBlockedPlaceholder(skeet) else { continue }
                 guard let id = canonicalID(for: skeet) else {
                     NSLog("Sunset skeet archive: skipped a skeet without a canonical AT URI")
                     continue
@@ -669,9 +719,25 @@ final class SkeetArchiveStore {
                     createdAt: Self.isoString(from: skeet.date),
                     text: skeet.text,
                     json: json,
-                    now: now
+                    now: now,
+                    replaceExisting: !Self.isPartialCopy(skeet)
                 )
                 if !succeeded { break }
+                // A partial copy was not loaded with viewer state, so its
+                // flags say nothing about the account's actions.
+                if let viewerID, !Self.isPartialCopy(skeet) {
+                    succeeded = writeViewerState(
+                        ViewerState(
+                            isLiked: skeet.isLiked,
+                            isReskeeted: skeet.isReskeeted,
+                            isBookmarked: skeet.isBookmarked
+                        ),
+                        viewerID: viewerID,
+                        skeetID: id,
+                        now: now
+                    )
+                    if !succeeded { break }
+                }
             }
         }
 
@@ -723,14 +789,10 @@ final class SkeetArchiveStore {
         createdAt: String,
         text: String,
         json: String,
-        now: String
+        now: String,
+        replaceExisting: Bool = true
     ) -> Bool {
-        let sql = """
-        INSERT INTO skeets (
-            id, cid, status_id, author_id, author_handle, created_at, text, json,
-            schema_version, first_seen_at, last_seen_at, last_refreshed_at,
-            deleted_at, deleted_reason
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL)
+        let onConflict = replaceExisting ? """
         ON CONFLICT(id) DO UPDATE SET
             cid = excluded.cid,
             status_id = excluded.status_id,
@@ -744,6 +806,17 @@ final class SkeetArchiveStore {
             last_refreshed_at = excluded.last_refreshed_at,
             deleted_at = COALESCE(skeets.deleted_at, excluded.deleted_at),
             deleted_reason = COALESCE(skeets.deleted_reason, excluded.deleted_reason);
+        """ : """
+        ON CONFLICT(id) DO UPDATE SET
+            last_seen_at = excluded.last_seen_at;
+        """
+        let sql = """
+        INSERT INTO skeets (
+            id, cid, status_id, author_id, author_handle, created_at, text, json,
+            schema_version, first_seen_at, last_seen_at, last_refreshed_at,
+            deleted_at, deleted_reason
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL)
+        \(onConflict)
         """
         guard let stmt = prepare(sql) else { return false }
         defer { sqlite3_finalize(stmt) }
@@ -908,11 +981,11 @@ final class SkeetArchiveStore {
         protectArchiveFiles()
     }
 
-    private nonisolated func performFetch(id requested: String) -> ArchivedSkeet? {
+    private nonisolated func performFetch(id requested: String, viewerID: String?) -> ArchivedSkeet? {
         guard db != nil else { return nil }
         let base = SkeetID.uri(requested)
         let sql = """
-        SELECT json, deleted_at, deleted_reason, last_seen_at
+        SELECT json, deleted_at, deleted_reason, last_seen_at, id
         FROM skeets
         WHERE id = ? OR status_id = ? OR id = ? OR status_id = ?
         ORDER BY CASE WHEN id = ? THEN 0 ELSE 1 END
@@ -935,13 +1008,19 @@ final class SkeetArchiveStore {
         let reason = columnString(stmt, 2)
         let deletedReason = reason.isEmpty ? nil : reason
         let lastSeenAt = Self.date(from: columnString(stmt, 3)) ?? Date()
+        let rowID = columnString(stmt, 4)
 
-        guard let skeet = decodeSkeet(
+        guard var skeet = decodeSkeet(
             from: json,
             deletedAt: deletedAt,
             deletedReason: deletedReason,
             context: requested
         ) else { return nil }
+        if let viewerID, let state = fetchViewerState(viewerID: viewerID, skeetID: rowID) {
+            skeet.isLiked = state.isLiked
+            skeet.isReskeeted = state.isReskeeted
+            skeet.isBookmarked = state.isBookmarked
+        }
         return ArchivedSkeet(
             skeet: skeet,
             deletedAt: deletedAt,
@@ -1054,14 +1133,26 @@ final class SkeetArchiveStore {
         var succeeded = true
 
         if let handle = authorHandle {
-            guard let stmt = prepare("DELETE FROM skeets WHERE author_handle = ?;") else {
+            // Viewer state goes with the skeets it belongs to.
+            guard let states = prepare("""
+            DELETE FROM viewer_states
+            WHERE skeet_id IN (SELECT id FROM skeets WHERE author_handle = ?);
+            """) else {
                 rollbackTransaction()
                 return
             }
-            succeeded = bind(stmt, 1, handle) && stepWrite(stmt, operation: "clear skeets by author")
-            sqlite3_finalize(stmt)
+            succeeded = bind(states, 1, handle) && stepWrite(states, operation: "clear viewer states by author")
+            sqlite3_finalize(states)
+            if succeeded {
+                guard let stmt = prepare("DELETE FROM skeets WHERE author_handle = ?;") else {
+                    rollbackTransaction()
+                    return
+                }
+                succeeded = bind(stmt, 1, handle) && stepWrite(stmt, operation: "clear skeets by author")
+                sqlite3_finalize(stmt)
+            }
         } else {
-            succeeded = exec("DELETE FROM skeets;")
+            succeeded = exec("DELETE FROM viewer_states;") && exec("DELETE FROM skeets;")
         }
         if succeeded && includeAccounts {
             succeeded = exec("DELETE FROM accounts;")
@@ -1498,16 +1589,109 @@ final class SkeetArchiveStore {
 
     private nonisolated func encodeSkeet(_ skeet: Skeet) -> String? {
         do {
-            var stored = skeet
-            // Block state belongs to the current thread response. The archive
-            // keeps content only, so saved copies stay usable after unblocking.
-            stored.isBlocked = false
+            let stored = Self.contentOnly(skeet)
             let data = try encoder.encode(stored)
             return String(data: data, encoding: .utf8)
         } catch {
             NSLog("Sunset skeet archive: could not encode skeet \(skeet.id): \(error.localizedDescription)")
             return nil
         }
+    }
+
+    /// The archive keeps a post's content and public counts. Feed context
+    /// (shown as a reskeet, blocked in this thread) and viewer state (liked,
+    /// reskeeted, bookmarked) depend on where and by which account the post was
+    /// last seen, and the archive is shared by every account.
+    nonisolated static func contentOnly(_ skeet: Skeet) -> Skeet {
+        var stored = skeet
+        stored.isBlocked = false
+        stored.isReskeet = false
+        stored.isLiked = false
+        stored.isReskeeted = false
+        stored.isBookmarked = false
+        return stored
+    }
+
+    struct ViewerState: Sendable, Equatable {
+        var isLiked: Bool
+        var isReskeeted: Bool
+        var isBookmarked: Bool
+
+        var isEmpty: Bool { !isLiked && !isReskeeted && !isBookmarked }
+    }
+
+    /// Only a signed-in account's DID keys viewer state, never the signed-out
+    /// placeholder.
+    private nonisolated static func validViewerID(_ id: String?) -> String? {
+        guard let id = id?.trimmingCharacters(in: .whitespacesAndNewlines),
+              id.hasPrefix("did:") else { return nil }
+        return id
+    }
+
+    private nonisolated func writeViewerState(
+        _ state: ViewerState,
+        viewerID: String,
+        skeetID: String,
+        now: String
+    ) -> Bool {
+        if state.isEmpty {
+            guard let stmt = prepare(
+                "DELETE FROM viewer_states WHERE account_id = ? AND skeet_id = ?;"
+            ) else { return false }
+            defer { sqlite3_finalize(stmt) }
+            guard bind(stmt, 1, viewerID), bind(stmt, 2, skeetID) else { return false }
+            return stepWrite(stmt, operation: "clear viewer state")
+        }
+        let sql = """
+        INSERT INTO viewer_states (account_id, skeet_id, is_liked, is_reskeeted, is_bookmarked, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?)
+        ON CONFLICT(account_id, skeet_id) DO UPDATE SET
+            is_liked = excluded.is_liked,
+            is_reskeeted = excluded.is_reskeeted,
+            is_bookmarked = excluded.is_bookmarked,
+            updated_at = excluded.updated_at;
+        """
+        guard let stmt = prepare(sql) else { return false }
+        defer { sqlite3_finalize(stmt) }
+        let values = [
+            viewerID, skeetID,
+            state.isLiked ? "1" : "0",
+            state.isReskeeted ? "1" : "0",
+            state.isBookmarked ? "1" : "0",
+            now
+        ]
+        for (offset, value) in values.enumerated() {
+            guard bind(stmt, Int32(offset + 1), value) else { return false }
+        }
+        return stepWrite(stmt, operation: "upsert viewer state")
+    }
+
+    private nonisolated func fetchViewerState(viewerID: String, skeetID: String) -> ViewerState? {
+        guard let stmt = prepare("""
+        SELECT is_liked, is_reskeeted, is_bookmarked
+        FROM viewer_states WHERE account_id = ? AND skeet_id = ?;
+        """) else { return nil }
+        defer { sqlite3_finalize(stmt) }
+        guard bind(stmt, 1, viewerID), bind(stmt, 2, skeetID),
+              sqlite3_step(stmt) == SQLITE_ROW else { return nil }
+        return ViewerState(
+            isLiked: sqlite3_column_int(stmt, 0) != 0,
+            isReskeeted: sqlite3_column_int(stmt, 1) != 0,
+            isBookmarked: sqlite3_column_int(stmt, 2) != 0
+        )
+    }
+
+    /// Bluesky's stand-in for a blocked post: no text, no record, no counts.
+    /// It must never be saved, or it would erase the real copy.
+    private nonisolated static func isBlockedPlaceholder(_ skeet: Skeet) -> Bool {
+        skeet.author.handle == "blocked"
+    }
+
+    /// A copy without a CID was not served by Bluesky as a full post, e.g. a
+    /// skeet rebuilt from a quote embed. It has no counts or reply data, so it
+    /// may start a row but never replace one.
+    private nonisolated static func isPartialCopy(_ skeet: Skeet) -> Bool {
+        SkeetID.cid(skeet.statusID).isEmpty
     }
 
     private nonisolated func encodeAccount(_ account: Account) -> String? {
@@ -1533,10 +1717,11 @@ final class SkeetArchiveStore {
             return nil
         }
         do {
-            var skeet = try decoder.decode(Skeet.self, from: data)
+            // Rows written before content-only storage still carry feed and
+            // viewer state, so strip it on read too.
+            var skeet = Self.contentOnly(try decoder.decode(Skeet.self, from: data))
             skeet.deletedAt = deletedAt
             skeet.deletedReason = deletedReason
-            skeet.isBlocked = false
             return skeet
         } catch {
             NSLog("Sunset skeet archive: could not decode archived skeet \(context): \(error.localizedDescription)")

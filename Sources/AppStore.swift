@@ -681,7 +681,10 @@ final class AppStore: ObservableObject {
         if !uniqueSkeets.isEmpty {
             trimDerivedCaches()
             indexSkeets(uniqueSkeets)
-            SkeetArchiveStore.shared.upsert(skeets: uniqueSkeets)
+            SkeetArchiveStore.shared.upsert(
+                skeets: uniqueSkeets,
+                viewerID: currentAccount.id
+            )
         }
     }
 
@@ -1442,6 +1445,15 @@ final class AppStore: ObservableObject {
 
         if let updated {
             indexSkeet(updated)
+            // Likes, reskeets and bookmarks from this app are recorded for
+            // the account straight away, not at the next server copy.
+            SkeetArchiveStore.shared.recordViewerState(
+                viewerID: currentAccount.id,
+                skeetID: updated.id.hasPrefix("at://") ? updated.id : updated.statusID,
+                isLiked: updated.isLiked,
+                isReskeeted: updated.isReskeeted,
+                isBookmarked: updated.isBookmarked
+            )
         } else {
             // No cache held the skeet, so rebuild the full index to avoid a
             // stale entry.
@@ -1931,6 +1943,7 @@ final class AppStore: ObservableObject {
         _ items: [NotificationItem],
         filter: NotificationFilter = .all
     ) -> Int {
+        archiveNotificationSkeets(items)
         let stored = cleanedNotifications(storedNotifications(for: filter))
         let refreshed = applyReadState(to: items)
         let incomingIDs = Set(refreshed.map(\.id))
@@ -1977,6 +1990,7 @@ final class AppStore: ObservableObject {
         _ items: [NotificationItem],
         filter: NotificationFilter = .all
     ) -> Int {
+        archiveNotificationSkeets(items)
         let incoming = applyReadState(to: items)
         let incomingIDs = Set(incoming.map(\.id))
         let incomingSourceIDs = Set(incoming.flatMap(\.sourceIDs))
@@ -2014,6 +2028,24 @@ final class AppStore: ObservableObject {
             objectWillChange.send()
         }
         return added
+    }
+
+    /// Notification rows carry full skeets from Bluesky (the replies,
+    /// mentions and quotes, and your own liked or reskeeted posts). Record them
+    /// like any other loaded skeet. Archive only: they are not feed rows, so
+    /// they stay out of the store's caches.
+    private func archiveNotificationSkeets(_ items: [NotificationItem]) {
+        var seen = Set<String>()
+        var skeets: [Skeet] = []
+        for item in items {
+            for skeet in [item.skeet].compactMap({ $0 }) + item.groupedSkeets
+            where skeet.id.hasPrefix("at://") && seen.insert(skeet.id).inserted {
+                skeets.append(skeet)
+            }
+        }
+        if !skeets.isEmpty {
+            SkeetArchiveStore.shared.upsert(skeets: skeets, viewerID: currentAccount.id)
+        }
     }
 
     private func backfillNotification(

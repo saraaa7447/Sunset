@@ -2093,7 +2093,7 @@ final class LiveDataController: ObservableObject {
                 map: { try LiveMapper.skeets(from: $0) }
             ) { page in
                 guard !page.isEmpty else { return }
-                SkeetArchiveStore.shared.upsert(skeets: page)
+                SkeetArchiveStore.shared.upsert(skeets: page, viewerID: store.currentAccount.id)
                 skeetCount += page.count
             }
             if moreSkeets { partial = true }
@@ -3129,10 +3129,10 @@ final class LiveDataController: ObservableObject {
     ) async -> Skeet? {
         var saved = archived
         if saved == nil {
-            saved = await SkeetArchiveStore.shared.archivedSkeet(id: skeet.id)
+            saved = await SkeetArchiveStore.shared.archivedSkeet(id: skeet.id, viewerID: store.currentAccount.id)
         }
         if saved == nil, !skeet.statusID.isEmpty, skeet.statusID != skeet.id {
-            saved = await SkeetArchiveStore.shared.archivedSkeet(id: skeet.statusID)
+            saved = await SkeetArchiveStore.shared.archivedSkeet(id: skeet.statusID, viewerID: store.currentAccount.id)
         }
         if let saved {
             var copy = saved.skeet
@@ -3161,7 +3161,7 @@ final class LiveDataController: ObservableObject {
               !id.isEmpty,
               !seen.contains(id),
               chain.count < detailAncestorLimit {
-            guard let saved = await SkeetArchiveStore.shared.archivedSkeet(id: id) else {
+            guard let saved = await SkeetArchiveStore.shared.archivedSkeet(id: id, viewerID: store.currentAccount.id) else {
                 break
             }
             var parent = saved.skeet
@@ -3181,12 +3181,13 @@ final class LiveDataController: ObservableObject {
     private func archivedCopy(of skeet: Skeet) async -> SkeetArchiveStore.ArchivedSkeet? {
         let id = skeet.id
         let statusID = skeet.statusID
+        let viewerID = store.currentAccount.id
         return await withCheckedContinuation { continuation in
             let once = ResumeOnce(continuation)
             Task.detached(priority: .userInitiated) {
-                var archived = await SkeetArchiveStore.shared.archivedSkeet(id: id)
+                var archived = await SkeetArchiveStore.shared.archivedSkeet(id: id, viewerID: viewerID)
                 if archived == nil, !statusID.isEmpty {
-                    archived = await SkeetArchiveStore.shared.archivedSkeet(id: statusID)
+                    archived = await SkeetArchiveStore.shared.archivedSkeet(id: statusID, viewerID: viewerID)
                 }
                 once.resume(archived)
             }
@@ -3374,7 +3375,7 @@ final class LiveDataController: ObservableObject {
             }
             fetched.append(contentsOf: mapped.replies)
             if !fetched.isEmpty {
-                SkeetArchiveStore.shared.upsert(skeets: fetched)
+                SkeetArchiveStore.shared.upsert(skeets: fetched, viewerID: store.currentAccount.id)
             }
             SkeetArchiveStore.shared.clearDeleted(skeetID: skeet.id)
             if let detail = mapped.skeet, detail.id != skeet.id {
@@ -3400,12 +3401,20 @@ final class LiveDataController: ObservableObject {
             }
             let deletedAt = Date()
             let reason = "Deleted from Bluesky"
-            var current = archived?.skeet ?? store.skeet(withID: skeet.id) ?? skeet
+            let live = store.skeet(withID: skeet.id)
+            var current = archived?.skeet ?? live ?? skeet
+            // The archive keeps no viewer state, so take it from the copy on
+            // screen: a deleted skeet you liked still shows as liked.
+            if let live {
+                current.isLiked = live.isLiked
+                current.isReskeeted = live.isReskeeted
+                current.isBookmarked = live.isBookmarked
+            }
             current.deletedAt = deletedAt
             current.deletedReason = reason
             // The store's marker updates an existing row. Seed it first so a
             // skeet that never appeared in a timeline still gets a tombstone.
-            SkeetArchiveStore.shared.upsert(skeet: current)
+            SkeetArchiveStore.shared.upsert(skeet: current, viewerID: store.currentAccount.id)
             SkeetArchiveStore.shared.markDeleted(
                 skeetID: skeet.id,
                 reason: reason,
