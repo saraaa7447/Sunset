@@ -25,7 +25,7 @@ enum AboutInfo {
         case let (_, build?) where !build.isEmpty:
             return "Version \(build)"
         default:
-            return "Version 0.3.0"
+            return "Version 0.4.0"
         }
     }
 }

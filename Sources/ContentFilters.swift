@@ -217,14 +217,18 @@ final class MuteFilterStore: ObservableObject {
                     return true
                 }
             case .thread:
-                if skeet.statusID == filter.value
-                    || skeet.id == filter.value
-                    || skeet.replyToID == filter.value
-                    || skeet.replyContext?.statusID == filter.value {
+                // The muted post, any reply under the same root, and direct
+                // replies to it (older cached posts have no root ID).
+                let ref = filter.value
+                if Self.post(skeet.id, matches: ref)
+                    || Self.post(skeet.statusID, matches: ref)
+                    || Self.post(skeet.replyRootID, matches: ref)
+                    || Self.post(skeet.replyToID, matches: ref) {
                     return true
                 }
             case .hiddenPost:
-                if skeet.statusID == filter.value || skeet.id == filter.value {
+                if Self.post(skeet.id, matches: filter.value)
+                    || Self.post(skeet.statusID, matches: filter.value) {
                     return true
                 }
             }
@@ -281,9 +285,9 @@ final class MuteFilterStore: ObservableObject {
             case .thread:
                 return false
             case .hiddenPost:
-                return notification.skeetID == filter.value
-                    || notification.skeet?.statusID == filter.value
-                    || notification.skeet?.id == filter.value
+                return Self.post(notification.skeetID, matches: filter.value)
+                    || Self.post(notification.skeet?.statusID, matches: filter.value)
+                    || Self.post(notification.skeet?.id, matches: filter.value)
             }
         }
     }
@@ -374,8 +378,44 @@ final class MuteFilterStore: ObservableObject {
         case .domain:
             return normalizedDomain(value)
         case .thread, .hiddenPost:
-            return value
+            return normalizedPostReference(value)
         }
+    }
+
+    /// Thread and hidden-post filters store a bare post URI. Accepts the
+    /// app's "uri|cid" IDs and post links (bsky.app or another domain using
+    /// the same /profile/<actor>/post/<rkey> path).
+    static func normalizedPostReference(_ raw: String) -> String {
+        let value = SkeetID.uri(raw)
+        if !value.hasPrefix("at://"),
+           let url = URL(string: value),
+           url.scheme == "https" || url.scheme == "http" {
+            let parts = url.path.split(separator: "/")
+            if parts.count >= 4, parts[0] == "profile", parts[2] == "post" {
+                return "at://\(parts[1])/app.bsky.feed.post/\(parts[3])"
+            }
+        }
+        return value
+    }
+
+    /// Compares a post ID ("uri" or "uri|cid") with a stored reference
+    /// without allocating. A reference from a handle link
+    /// (at://alice.bsky.social/...) can't be compared with DID-based URIs, so
+    /// it falls back to the record key, which is unique in practice.
+    static func post(_ id: String?, matches reference: String) -> Bool {
+        guard let id, !id.isEmpty, !reference.isEmpty else { return false }
+        if id.hasPrefix(reference) {
+            let rest = id.dropFirst(reference.count)
+            if rest.isEmpty || rest.first == "|" { return true }
+        }
+        guard reference.hasPrefix("at://"), !reference.hasPrefix("at://did:"),
+              let slash = reference.lastIndex(of: "/") else {
+            return false
+        }
+        let recordKey = reference[slash...]
+        let uri = SkeetID.uri(id)
+        return uri.hasSuffix(recordKey)
+            && uri.contains("/app.bsky.feed.post/")
     }
 
     private static let hashtagRegex = try? NSRegularExpression(
@@ -391,7 +431,25 @@ final class MuteFilterStore: ObservableObject {
               let decoded = try? JSONDecoder().decode([MuteFilter].self, from: data) else {
             return
         }
-        filters = decoded
+        // Earlier versions stored "uri|cid" IDs and raw links for post
+        // filters, which never matched replies. Store bare URIs instead.
+        var migrated = false
+        filters = decoded.map { filter in
+            guard filter.kind == .thread || filter.kind == .hiddenPost else { return filter }
+            let value = Self.normalizedPostReference(filter.value)
+            guard value != filter.value else { return filter }
+            migrated = true
+            return MuteFilter(
+                id: filter.id,
+                kind: filter.kind,
+                value: value,
+                createdAt: filter.createdAt,
+                expiresAt: filter.expiresAt
+            )
+        }
+        if migrated {
+            persist()
+        }
     }
 
     private func persist() {

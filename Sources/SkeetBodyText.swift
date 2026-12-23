@@ -48,14 +48,69 @@ enum SkeetTextLink {
         return nil
     }
 
+    /// http and https links. Mentions and hashtags use in-app URLs, which
+    /// mean nothing in a status bubble.
+    static func isWebLink(_ url: URL) -> Bool {
+        let scheme = url.scheme?.lowercased()
+        return scheme == "http" || scheme == "https"
+    }
+
+    static func hasWebLink(_ attributed: AttributedString) -> Bool {
+        attributed.runs.contains { run in
+            guard let link = run.link else { return false }
+            return isWebLink(link)
+        }
+    }
+
     static func attributedString(
         from text: String,
         linkFacets: [SkeetLinkFacet] = []
     ) -> AttributedString {
+        // Styling runs three regex passes. Rows are rebuilt while scrolling
+        // and on refresh, so reuse the result for the same text and facets.
+        let key = StyledTextKey(text: text, linkFacets: linkFacets)
+        if let cached = styledTextCache.object(forKey: key) {
+            return cached.value
+        }
         var attributed = AttributedString(text)
         applyLinks(to: &attributed, in: text, linkFacets: linkFacets)
+        styledTextCache.setObject(StyledTextValue(attributed), forKey: key)
         return attributed
     }
+
+    private final class StyledTextKey: NSObject {
+        let text: String
+        let linkFacets: [SkeetLinkFacet]
+
+        init(text: String, linkFacets: [SkeetLinkFacet]) {
+            self.text = text
+            self.linkFacets = linkFacets
+        }
+
+        override var hash: Int {
+            var hasher = Hasher()
+            hasher.combine(text)
+            hasher.combine(linkFacets)
+            return hasher.finalize()
+        }
+
+        override func isEqual(_ object: Any?) -> Bool {
+            guard let other = object as? StyledTextKey else { return false }
+            return text == other.text && linkFacets == other.linkFacets
+        }
+    }
+
+    private final class StyledTextValue {
+        let value: AttributedString
+        init(_ value: AttributedString) { self.value = value }
+    }
+
+    /// NSCache is thread-safe and drops entries under memory pressure.
+    private static let styledTextCache: NSCache<StyledTextKey, StyledTextValue> = {
+        let cache = NSCache<StyledTextKey, StyledTextValue>()
+        cache.countLimit = 2_000
+        return cache
+    }()
 
     private static let urlRegex = try? NSRegularExpression(
         pattern: #"(?i)\b((?:https?://|www\.)[^\s<>"']+)"#
@@ -188,17 +243,26 @@ enum SkeetTextLink {
     }
 }
 
+@MainActor
 struct SkeetBodyText: View {
     let text: String
-    var font: Font = Theme.inter(15)
+    /// Regular-weight Inter. A size rather than a `Font` so link hover can lay
+    /// the text out the same way in TextKit.
+    var fontSize: CGFloat = 15
     var color: Color = Theme.textPrimary
     var lineSpacing: CGFloat = 2
     var lineLimit: Int? = nil
     var linkFacets: [SkeetLinkFacet] = []
 
+    @State private var hover = LinkHoverTracker()
+
+    private var attributed: AttributedString {
+        SkeetTextLink.attributedString(from: text, linkFacets: linkFacets)
+    }
+
     private var styledText: some View {
-        Text(SkeetTextLink.attributedString(from: text, linkFacets: linkFacets))
-            .font(font)
+        Text(attributed)
+            .font(Theme.inter(fontSize))
             .foregroundColor(color)
             .lineSpacing(lineSpacing)
             .lineLimit(lineLimit)
@@ -206,20 +270,264 @@ struct SkeetBodyText: View {
             .tint(Theme.accent)
     }
 
-    private var linkHelp: String? {
-        let byteCount = text.utf8.count
-        let urls = linkFacets
-            .filter { $0.start >= 0 && $0.end > $0.start && $0.end <= byteCount }
-            .map(\.url.absoluteString)
-        return urls.isEmpty ? nil : urls.joined(separator: "\n")
-    }
-
     var body: some View {
-        if let linkHelp {
-            styledText.help(linkHelp)
+        if SkeetTextLink.hasWebLink(attributed) {
+            styledText
+                .background(
+                    GeometryReader { proxy in
+                        // A plain reference, so a size change doesn't re-render.
+                        Color.clear
+                            .onAppear { hover.width = proxy.size.width }
+                            .onChange(of: proxy.size.width) { _, width in
+                                hover.width = width
+                            }
+                    }
+                )
+                .onContinuousHover { phase in
+                    switch phase {
+                    case .active(let point):
+                        hover.update(
+                            point: point,
+                            attributed: attributed,
+                            fontSize: fontSize,
+                            lineSpacing: lineSpacing,
+                            lineLimit: lineLimit
+                        )
+                    case .ended:
+                        hover.end()
+                    }
+                }
+                .onDisappear { hover.end() }
         } else {
             styledText
         }
+    }
+}
+
+/// Finds the web link under the pointer in a `SkeetBodyText`. SwiftUI's Text
+/// can't report that on macOS 14, so the same text is laid out with TextKit
+/// at the same width and the pointer is mapped to a character.
+final class LinkHoverTracker {
+    var width: CGFloat = 0
+
+    private var layoutKey: (text: String, width: CGFloat, size: CGFloat, limit: Int?)?
+    private var hoveredLink: String?
+
+    // Built on first hover. SwiftUI creates a tracker each time a row view
+    // is initialised, so it must start out cheap.
+    private lazy var container: NSTextContainer = {
+        let container = NSTextContainer()
+        container.lineFragmentPadding = 0
+        return container
+    }()
+    private lazy var layoutManager: NSLayoutManager = {
+        let manager = NSLayoutManager()
+        manager.addTextContainer(container)
+        return manager
+    }()
+    private lazy var storage: NSTextStorage = {
+        let storage = NSTextStorage()
+        storage.addLayoutManager(layoutManager)
+        return storage
+    }()
+
+    @MainActor
+    func update(
+        point: CGPoint,
+        attributed: AttributedString,
+        fontSize: CGFloat,
+        lineSpacing: CGFloat,
+        lineLimit: Int?
+    ) {
+        guard width > 0 else { return }
+        let plain = String(attributed.characters)
+        if layoutKey?.text != plain || layoutKey?.width != width
+            || layoutKey?.size != fontSize || layoutKey?.limit != lineLimit {
+            let font = NSFont(name: "Inter-Regular", size: fontSize)
+                ?? .systemFont(ofSize: fontSize)
+            let paragraph = NSMutableParagraphStyle()
+            paragraph.lineSpacing = lineSpacing
+            // SwiftUI keeps every line at the font's height. TextKit grows
+            // lines with emoji, which shifted the lines after them.
+            let lineHeight = layoutManager.defaultLineHeight(for: font)
+            paragraph.minimumLineHeight = lineHeight
+            paragraph.maximumLineHeight = lineHeight
+            let laidOut = NSMutableAttributedString(attributed)
+            let whole = NSRange(location: 0, length: laidOut.length)
+            laidOut.addAttribute(.font, value: font, range: whole)
+            laidOut.addAttribute(.paragraphStyle, value: paragraph, range: whole)
+            container.size = CGSize(width: width, height: .greatestFiniteMagnitude)
+            container.maximumNumberOfLines = lineLimit ?? 0
+            container.lineBreakMode = lineLimit == nil ? .byWordWrapping : .byTruncatingTail
+            storage.setAttributedString(laidOut)
+            layoutManager.ensureLayout(for: container)
+            layoutKey = (plain, width, fontSize, lineLimit)
+        }
+
+        var hit: Hit?
+        let glyph = layoutManager.glyphIndex(for: point, in: container)
+        if glyph < layoutManager.numberOfGlyphs {
+            let bounds = layoutManager.boundingRect(
+                forGlyphRange: NSRange(location: glyph, length: 1),
+                in: container
+            )
+            if bounds.insetBy(dx: -1, dy: -1).contains(point) {
+                let index = layoutManager.characterIndexForGlyph(at: glyph)
+                var linkRange = NSRange()
+                if index < storage.length,
+                   let link = storage.attribute(.link, at: index, effectiveRange: &linkRange) as? URL,
+                   SkeetTextLink.isWebLink(link) {
+                    hit = Hit(
+                        url: link,
+                        rangeStart: linkRange.location,
+                        rect: linkRect(characters: linkRange, aroundGlyph: glyph)
+                    )
+                }
+            }
+        }
+        set(hit, point: point)
+    }
+
+    private struct Hit {
+        let url: URL
+        let rangeStart: Int
+        /// The link's part on the hovered line, in the text's coordinates.
+        let rect: CGRect
+    }
+
+    /// A link can wrap. Use only the part on the line under the pointer, so
+    /// the bubble sits right above what's being hovered.
+    private func linkRect(characters: NSRange, aroundGlyph glyph: Int) -> CGRect {
+        let linkGlyphs = layoutManager.glyphRange(forCharacterRange: characters, actualCharacterRange: nil)
+        var lineGlyphs = NSRange()
+        layoutManager.lineFragmentRect(forGlyphAt: glyph, effectiveRange: &lineGlyphs)
+        let onLine = NSIntersectionRange(linkGlyphs, lineGlyphs)
+        return layoutManager.boundingRect(
+            forGlyphRange: onLine.length > 0 ? onLine : linkGlyphs,
+            in: container
+        )
+    }
+
+    @MainActor
+    func end() {
+        set(nil, point: .zero)
+    }
+
+    @MainActor
+    private func set(_ hit: Hit?, point: CGPoint) {
+        if hit != nil {
+            NSCursor.pointingHand.set()
+        } else if hoveredLink != nil {
+            NSCursor.arrow.set()
+        }
+        // The same URL can appear twice in a post; key on the occurrence.
+        let key = hit.map { "\($0.rangeStart)|\($0.rect.minY)|\($0.url.absoluteString)" }
+        guard key != hoveredLink else { return }
+        hoveredLink = key
+        guard let hit else {
+            LinkStatusBubble.shared.hide()
+            return
+        }
+        // Text coordinates run top-down from the text's corner; the screen
+        // runs bottom-up. The pointer is the one point known in both.
+        let mouse = NSEvent.mouseLocation
+        let anchor = CGRect(
+            x: mouse.x + (hit.rect.minX - point.x),
+            y: mouse.y - (hit.rect.maxY - point.y),
+            width: hit.rect.width,
+            height: hit.rect.height
+        )
+        LinkStatusBubble.shared.show(hit.url, above: anchor)
+    }
+}
+
+/// Shows where a hovered link goes, just above the link (or below it when
+/// there's no room). A child window, so it works in every window without
+/// changes to their views and is never clipped by a row or scroll view.
+@MainActor
+final class LinkStatusBubble {
+    static let shared = LinkStatusBubble()
+
+    private var panel: NSPanel?
+    private let label = NSTextField(labelWithString: "")
+
+    private init() {}
+
+    /// - Parameter anchor: The hovered link, in screen coordinates.
+    func show(_ url: URL, above anchor: CGRect) {
+        let mouse = NSEvent.mouseLocation
+        guard let parent = NSApp.orderedWindows.first(where: {
+            $0.isVisible && $0 !== self.panel && $0.frame.contains(mouse)
+        }) else { return }
+
+        let panel = self.panel ?? makePanel()
+        self.panel = panel
+        label.stringValue = url.absoluteString
+
+        let bounds = parent.frame.insetBy(dx: 8, dy: 8)
+        let maxWidth = max(120, min(520, bounds.width))
+        let fitting = label.fittingSize
+        let size = CGSize(width: min(fitting.width + 20, maxWidth), height: fitting.height + 8)
+        let gap: CGFloat = 4
+
+        var origin = CGPoint(x: anchor.minX, y: anchor.maxY + gap)
+        // Under the title bar or off the top: put it below the link instead.
+        let titleBar = parent.frame.height - parent.contentLayoutRect.height
+        if origin.y + size.height > parent.frame.maxY - titleBar {
+            origin.y = anchor.minY - gap - size.height
+        }
+        origin.x = min(max(origin.x, bounds.minX), bounds.maxX - size.width)
+        origin.y = max(origin.y, bounds.minY)
+        panel.setFrame(CGRect(origin: origin, size: size), display: true)
+
+        if panel.parent !== parent {
+            panel.parent?.removeChildWindow(panel)
+            parent.addChildWindow(panel, ordered: .above)
+        }
+        panel.orderFront(nil)
+    }
+
+    func hide() {
+        guard let panel else { return }
+        panel.parent?.removeChildWindow(panel)
+        panel.orderOut(nil)
+    }
+
+    private func makePanel() -> NSPanel {
+        let panel = NSPanel(
+            contentRect: .zero,
+            styleMask: [.borderless, .nonactivatingPanel],
+            backing: .buffered,
+            defer: true
+        )
+        panel.isOpaque = false
+        panel.backgroundColor = .clear
+        panel.hasShadow = true
+        panel.ignoresMouseEvents = true
+        panel.isReleasedWhenClosed = false
+        panel.level = .floating
+
+        let background = NSVisualEffectView()
+        background.material = .toolTip
+        background.state = .active
+        background.wantsLayer = true
+        background.layer?.cornerRadius = 6
+        background.layer?.masksToBounds = true
+
+        label.font = NSFont(name: "Inter-Regular", size: 12) ?? .systemFont(ofSize: 12)
+        label.textColor = .labelColor
+        label.lineBreakMode = .byTruncatingMiddle
+        label.maximumNumberOfLines = 1
+        label.translatesAutoresizingMaskIntoConstraints = false
+        label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        background.addSubview(label)
+        NSLayoutConstraint.activate([
+            label.leadingAnchor.constraint(equalTo: background.leadingAnchor, constant: 10),
+            label.trailingAnchor.constraint(equalTo: background.trailingAnchor, constant: -10),
+            label.centerYAnchor.constraint(equalTo: background.centerYAnchor),
+        ])
+        panel.contentView = background
+        return panel
     }
 }
 

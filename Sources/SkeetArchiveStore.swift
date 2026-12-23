@@ -662,7 +662,7 @@ final class SkeetArchiveStore {
                 succeeded = upsertSkeetRow(
                     db,
                     id: id,
-                    cid: cid(from: skeet.statusID),
+                    cid: SkeetID.cid(skeet.statusID),
                     statusID: skeet.statusID,
                     authorID: skeet.author.id,
                     authorHandle: skeet.author.handle.lowercased(),
@@ -866,7 +866,7 @@ final class SkeetArchiveStore {
 
     private nonisolated func performMarkDeleted(id requested: String, reason: String, now: String) {
         guard let db else { return }
-        let base = requested.split(separator: "|", maxSplits: 1).first.map(String.init) ?? requested
+        let base = SkeetID.uri(requested)
         let sql = """
         UPDATE skeets
         SET deleted_at = COALESCE(deleted_at, ?),
@@ -889,7 +889,7 @@ final class SkeetArchiveStore {
 
     private nonisolated func performClearDeleted(id requested: String) {
         guard let db else { return }
-        let base = requested.split(separator: "|", maxSplits: 1).first.map(String.init) ?? requested
+        let base = SkeetID.uri(requested)
         let sql = """
         UPDATE skeets
         SET deleted_at = NULL, deleted_reason = NULL
@@ -910,7 +910,7 @@ final class SkeetArchiveStore {
 
     private nonisolated func performFetch(id requested: String) -> ArchivedSkeet? {
         guard db != nil else { return nil }
-        let base = requested.split(separator: "|", maxSplits: 1).first.map(String.init) ?? requested
+        let base = SkeetID.uri(requested)
         let sql = """
         SELECT json, deleted_at, deleted_reason, last_seen_at
         FROM skeets
@@ -1576,14 +1576,9 @@ final class SkeetArchiveStore {
     private nonisolated func canonicalID(for skeet: Skeet) -> String? {
         let id = skeet.id.trimmingCharacters(in: .whitespacesAndNewlines)
         if id.hasPrefix("at://") { return id }
-        let alias = skeet.statusID.split(separator: "|", maxSplits: 1).first.map(String.init) ?? ""
+        let alias = SkeetID.uri(skeet.statusID)
         let key = alias.trimmingCharacters(in: .whitespacesAndNewlines)
         return key.isEmpty ? nil : key
-    }
-
-    private nonisolated func cid(from statusID: String) -> String {
-        let parts = statusID.split(separator: "|", maxSplits: 1)
-        return parts.count > 1 ? String(parts[1]) : ""
     }
 
     private nonisolated static func archiveDirectoryURL() -> URL {

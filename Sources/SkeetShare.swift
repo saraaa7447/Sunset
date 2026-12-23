@@ -35,7 +35,7 @@ enum SkeetLinkSettings {
 
     /// Extracts the record key from an AT URI, `uri|cid` pair, or bare rkey.
     static func skeetID(from statusID: String) -> String {
-        let uri = statusID.split(separator: "|", maxSplits: 1).first.map(String.init) ?? statusID
+        let uri = SkeetID.uri(statusID)
         if uri.hasPrefix("at://") {
             return String(uri.split(separator: "/").last ?? Substring(uri))
         }

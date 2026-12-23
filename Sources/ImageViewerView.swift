@@ -52,7 +52,6 @@ struct ImageViewerView: View {
     @EnvironmentObject private var store: AppStore
     @EnvironmentObject private var windows: WindowCoordinator
 
-    @State private var isHovering = false
     @State private var isSensitiveRevealed = false
     @State private var isZoomed = false
     @State private var zoomCommand: ZoomCommand?
@@ -69,39 +68,46 @@ struct ImageViewerView: View {
         self.onSelect = onSelect
     }
 
-    private var currentSkeet: Skeet {
-        store.skeet(withID: skeet.id) ?? skeet
+    /// Everything the body derives from the current skeet, worked out once
+    /// per update. The store lookup scans every cached feed when the skeet
+    /// isn't indexed, so it must not run once per helper.
+    private struct Resolved {
+        let skeet: Skeet
+        let media: [Media]
+        let current: Media?
+        let isCovered: Bool
+
+        var sourceURL: URL? { current?.playbackURL ?? current?.fullsizeURL }
+        var canZoom: Bool {
+            guard let current else { return false }
+            return !current.isPlayable && !isCovered
+        }
+        var canCopyPhoto: Bool { canZoom && current?.url != nil }
     }
 
-    private var media: [Media] {
-        currentSkeet.media
-    }
-
-    private var currentMedia: Media? {
-        guard !media.isEmpty else { return nil }
-        return media[min(max(0, model.selectedIndex), media.count - 1)]
-    }
-
-    private var currentSourceURL: URL? {
-        currentMedia?.playbackURL ?? currentMedia?.url
-    }
-
-    private var requiresSensitiveWarning: Bool {
-        currentSkeet.isSensitive || currentMedia?.isSensitive == true
-    }
-
-    private var canZoomImage: Bool {
-        guard let media = currentMedia else { return false }
-        return !media.isPlayable && !(requiresSensitiveWarning && !isSensitiveRevealed)
+    private func resolve() -> Resolved {
+        let skeet = store.skeet(withID: skeet.id) ?? skeet
+        let media = skeet.media
+        let current = media.isEmpty
+            ? nil
+            : media[min(max(0, model.selectedIndex), media.count - 1)]
+        let requiresWarning = skeet.isSensitive || current?.isSensitive == true
+        return Resolved(
+            skeet: skeet,
+            media: media,
+            current: current,
+            isCovered: requiresWarning && !isSensitiveRevealed
+        )
     }
 
     var body: some View {
+        let resolved = resolve()
         ZStack {
             Color.black
                 .ignoresSafeArea()
 
-            if let media = currentMedia {
-                if requiresSensitiveWarning && !isSensitiveRevealed {
+            if let media = resolved.current {
+                if resolved.isCovered {
                     SensitiveMediaCover(height: 420) {
                         isSensitiveRevealed = true
                     }
@@ -109,7 +115,7 @@ struct ImageViewerView: View {
                     .padding(32)
                     .transition(.opacity)
                 } else {
-                    mediaContent(media)
+                    mediaContent(media, resolved: resolved)
                         .id(media.id)
                         .transition(
                             .asymmetric(
@@ -122,42 +128,33 @@ struct ImageViewerView: View {
                 emptyState
             }
 
-            ViewerHoverControls(
-                skeet: currentSkeet,
-                media: media,
-                currentMedia: currentMedia,
-                selectedIndex: model.selectedIndex,
-                canZoom: canZoomImage,
-                isZoomed: isZoomed,
-                showsPostActions: showsPostActions,
-                onZoomIn: { zoomCommand = ZoomCommand(.zoomIn) },
-                onZoomOut: { zoomCommand = ZoomCommand(.zoomOut) },
-                onResetZoom: { zoomCommand = ZoomCommand(.reset) },
-                onSave: { if let media = currentMedia { MediaDownload.save(media) } },
-                onOpenOriginal: { if let url = currentSourceURL { NSWorkspace.shared.open(url) } },
-                onPrevious: { model.showPrevious() },
-                onNext: { model.showNext() }
-            )
-            .opacity(isHovering ? 1 : 0)
-            .allowsHitTesting(isHovering)
-
+            // Hover state lives in its own view, so showing and hiding the
+            // controls doesn't rebuild the photo underneath.
+            ViewerHoverLayer {
+                ViewerHoverControls(
+                    skeet: resolved.skeet,
+                    media: resolved.media,
+                    currentMedia: resolved.current,
+                    selectedIndex: model.selectedIndex,
+                    canZoom: resolved.canZoom,
+                    isZoomed: isZoomed,
+                    showsPostActions: showsPostActions,
+                    onZoomIn: { zoomCommand = ZoomCommand(.zoomIn) },
+                    onZoomOut: { zoomCommand = ZoomCommand(.zoomOut) },
+                    onResetZoom: { zoomCommand = ZoomCommand(.reset) },
+                    onSave: { if let media = resolved.current { MediaDownload.save(media) } },
+                    onOpenOriginal: { if let url = resolved.sourceURL { NSWorkspace.shared.open(url) } },
+                    onPrevious: { model.showPrevious() },
+                    onNext: { model.showNext() }
+                )
+            }
         }
         .ignoresSafeArea()
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Color.black)
         .background(
-            HoverTrackingView { hovering in
-                guard isHovering != hovering else { return }
-                withAnimation(.easeInOut(duration: 0.15)) {
-                    isHovering = hovering
-                }
-            }
-        )
-        .background(
             ImageViewerSwipeMonitor(
-                isEnabled: media.count > 1
-                    && !(requiresSensitiveWarning && !isSensitiveRevealed)
-                    && !isZoomed,
+                isEnabled: resolved.media.count > 1 && !resolved.isCovered && !isZoomed,
                 onPrevious: { model.showPrevious() },
                 onNext: { model.showNext() }
             )
@@ -165,21 +162,19 @@ struct ImageViewerView: View {
         )
         .contentShape(Rectangle())
         .contextMenu {
-            if let media = currentMedia,
+            if let media = resolved.current,
                media.url != nil || media.playbackURL != nil {
                 Button(MediaDownload.menuTitle(for: media)) {
                     MediaDownload.save(media)
                 }
             }
 
-            if canCopyCurrentPhoto {
+            if resolved.canCopyPhoto, let url = resolved.current?.fullsizeURL {
                 Button("Copy Photo") {
-                    copyCurrentPhoto()
+                    Self.copyPhoto(at: url)
                 }
             }
-
         }
-        .animation(.easeOut(duration: 0.18), value: isHovering)
         .animation(.easeInOut(duration: 0.25), value: model.selectedIndex)
         .focusable()
         .focusEffectDisabled()
@@ -201,11 +196,11 @@ struct ImageViewerView: View {
             isZoomed = false
             onSelect?(model.selectedIndex)
         }
-        .onChange(of: currentSkeet.id) {
+        .onChange(of: resolved.skeet.id) {
             isSensitiveRevealed = false
             isZoomed = false
         }
-        .onChange(of: currentMedia?.id) {
+        .onChange(of: resolved.current?.id) {
             isZoomed = false
         }
         .onAppear {
@@ -213,15 +208,7 @@ struct ImageViewerView: View {
         }
     }
 
-    private var canCopyCurrentPhoto: Bool {
-        guard let media = currentMedia else { return false }
-        guard !media.isPlayable else { return false }
-        guard !(requiresSensitiveWarning && !isSensitiveRevealed) else { return false }
-        return media.url != nil
-    }
-
-    private func copyCurrentPhoto() {
-        guard let url = currentMedia?.url else { return }
+    private static func copyPhoto(at url: URL) {
         if let image = ImageCache.image(for: url) {
             writeImageToPasteboard(image)
             return
@@ -233,51 +220,51 @@ struct ImageViewerView: View {
         }
     }
 
-    private func writeImageToPasteboard(_ image: NSImage) {
+    private static func writeImageToPasteboard(_ image: NSImage) {
         let pasteboard = NSPasteboard.general
         pasteboard.clearContents()
         pasteboard.writeObjects([image])
     }
 
     @ViewBuilder
-    private func mediaContent(_ media: Media) -> some View {
+    private func mediaContent(_ media: Media, resolved: Resolved) -> some View {
         if media.isPlayable, media.playbackURL != nil {
             ViewerVideoView(media: media)
         } else {
-            imageContent(media)
+            imageContent(media, resolved: resolved)
         }
     }
 
     @ViewBuilder
-    private func imageContent(_ media: Media) -> some View {
-        if let url = media.url {
+    private func imageContent(_ media: Media, resolved: Resolved) -> some View {
+        if let preview = media.url, let url = media.fullsizeURL {
+            let canCopy = resolved.canCopyPhoto
             ZoomablePhotoView(
                 media: media,
                 url: url,
+                previewURL: preview,
                 isZoomed: $isZoomed,
                 command: $zoomCommand,
-                isEnabled: canZoomImage,
+                isEnabled: resolved.canZoom,
                 customMenuItems: { analysis in
                     var items: [NSMenuItem] = []
-                    if media.url != nil || media.playbackURL != nil {
-                        items.append(
-                            MenuActionTarget.item(
-                                title: MediaDownload.menuTitle(for: media),
-                                systemImage: "square.and.arrow.down"
-                            ) {
-                                MediaDownload.save(media)
-                            }
-                        )
-                    }
-                    if canCopyCurrentPhoto {
+                    items.append(
+                        MenuActionTarget.item(
+                            title: MediaDownload.menuTitle(for: media),
+                            systemImage: "square.and.arrow.down"
+                        ) {
+                            MediaDownload.save(media)
+                        }
+                    )
+                    if canCopy {
                         items.append(
                             MenuActionTarget.item(title: "Copy Photo", systemImage: "doc.on.doc") {
-                                copyCurrentPhoto()
+                                Self.copyPhoto(at: url)
                             }
                         )
                     }
                     if let transcript = analysis?.transcript, !transcript.isEmpty {
-                        if !items.isEmpty { items.append(.separator()) }
+                        items.append(.separator())
                         items.append(
                             MenuActionTarget.item(title: "Copy Recognized Text", systemImage: "text.viewfinder") {
                                 NSPasteboard.general.clearContents()
@@ -340,6 +327,28 @@ struct ImageViewerView: View {
     }
 }
 
+/// Shows its content while the pointer is over the window. Keeping the hover
+/// flag here means a hover change only re-renders the controls.
+private struct ViewerHoverLayer<Content: View>: View {
+    @ViewBuilder let content: Content
+    @State private var isHovering = false
+
+    var body: some View {
+        ZStack {
+            HoverTrackingView { hovering in
+                guard isHovering != hovering else { return }
+                withAnimation(.easeInOut(duration: 0.15)) {
+                    isHovering = hovering
+                }
+            }
+
+            content
+                .opacity(isHovering ? 1 : 0)
+                .allowsHitTesting(isHovering)
+        }
+    }
+}
+
 private struct ViewerHoverControls: View {
     let skeet: Skeet
     let media: [Media]
@@ -357,14 +366,16 @@ private struct ViewerHoverControls: View {
     let onNext: () -> Void
 
     private var currentSourceURL: URL? {
-        currentMedia?.playbackURL ?? currentMedia?.url
+        currentMedia?.playbackURL ?? currentMedia?.fullsizeURL
     }
 
     var body: some View {
         ZStack {
             topControls
             navigationControls
-            if !(currentMedia?.isPlayable == true) {
+            // Videos keep their playback controls at the bottom instead. GIFs
+            // have none, so they get the skeet and its actions like photos.
+            if !(currentMedia?.isPlayable == true && currentMedia?.kind == .video) {
                 VStack {
                     Spacer()
                     statusBar
@@ -475,7 +486,7 @@ private struct ViewerHoverControls: View {
 
                     SkeetBodyText(
                         text: skeet.displayText,
-                        font: Theme.inter(13),
+                        fontSize: 13,
                         color: .white.opacity(0.88),
                         lineSpacing: 2,
                         lineLimit: 2,
@@ -539,13 +550,20 @@ private struct ViewerHoverControls: View {
 
 @MainActor
 private final class LiveTextImageModel: ObservableObject {
-    @Published var nsImage: NSImage?
+    @Published var nsImage: NSImage? {
+        didSet { isAnimated = nsImage.map(Self.isAnimated) ?? false }
+    }
+    /// Animated GIFs need an NSImageView to play. Still photos are drawn by
+    /// SwiftUI, which zooms them on the GPU.
+    private(set) var isAnimated = false
     @Published var analysis: ImageAnalysis?
     @Published var failed = false
     private var analysisTask: Task<Void, Never>?
     private var analyzedURL: URL?
 
-    func load(url: URL) {
+    /// Loads `url`, showing the already-cached `previewURL` meanwhile. If the
+    /// full-size image fails, the preview stays rather than an error.
+    func load(url: URL, previewURL: URL? = nil) {
         if analyzedURL == url, (nsImage != nil || failed) { return }
         analyzedURL = url
         analysisTask?.cancel()
@@ -558,15 +576,21 @@ private final class LiveTextImageModel: ObservableObject {
             return
         }
 
-        nsImage = nil
+        let preview = previewURL.flatMap { $0 == url ? nil : ImageCache.image(for: $0) }
+        nsImage = preview
         analysisTask = Task {
-            let loaded = await ImageLoader.shared.image(for: url)
+            var loaded = await ImageLoader.shared.image(for: url)
+            if loaded == nil, preview == nil, let previewURL, previewURL != url {
+                loaded = await ImageLoader.shared.image(for: previewURL)
+            }
             guard !Task.isCancelled else { return }
             await MainActor.run {
                 guard self.analyzedURL == url else { return }
                 if let image = loaded?.image {
                     self.nsImage = image
                     self.analyze(image: image, url: url)
+                } else if let preview {
+                    self.analyze(image: preview, url: url)
                 } else {
                     self.failed = true
                 }
@@ -601,6 +625,42 @@ private final class LiveTextImageModel: ObservableObject {
     func cancel() {
         analysisTask?.cancel()
         analysisTask = nil
+    }
+
+    private static func isAnimated(_ image: NSImage) -> Bool {
+        image.representations.contains { rep in
+            guard let bitmap = rep as? NSBitmapImageRep,
+                  let frames = bitmap.value(forProperty: .frameCount) as? Int else {
+                return false
+            }
+            return frames > 1
+        }
+    }
+}
+
+/// Plays an animated image (GIF), which SwiftUI's Image shows as a still.
+struct AnimatedImageView: NSViewRepresentable {
+    let image: NSImage
+    /// `.scaleAxesIndependently` stretches it to the frame: give the frame the
+    /// image's aspect ratio to crop it to fill.
+    var scaling: NSImageScaling = .scaleProportionallyUpOrDown
+
+    func makeNSView(context: Context) -> NSImageView {
+        let view = NSImageView()
+        view.imageScaling = scaling
+        view.animates = true
+        view.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        view.setContentHuggingPriority(.defaultLow, for: .vertical)
+        view.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        view.setContentCompressionResistancePriority(.defaultLow, for: .vertical)
+        view.image = image
+        return view
+    }
+
+    func updateNSView(_ view: NSImageView, context: Context) {
+        if view.image !== image {
+            view.image = image
+        }
     }
 }
 
@@ -643,67 +703,30 @@ private final class OverlayMenuDelegate: NSObject, NSMenuDelegate {
     }
 }
 
-private struct LiveTextImageView: NSViewRepresentable {
-    let image: NSImage
+/// Live Text for the photo. The overlay is laid out exactly over the photo
+/// drawn by SwiftUI underneath it, so it needs no image view of its own.
+private struct LiveTextOverlay: NSViewRepresentable {
     let analysis: ImageAnalysis?
     let isInteractive: Bool
     let customMenuItems: (ImageAnalysis?) -> [NSMenuItem]
 
-    func makeNSView(context: Context) -> NSView {
-        let container = NSView()
-        container.wantsLayer = true
-
-        let imageView = NSImageView()
-        imageView.imageScaling = .scaleProportionallyUpOrDown
-        imageView.translatesAutoresizingMaskIntoConstraints = false
-        imageView.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        imageView.setContentHuggingPriority(.defaultLow, for: .vertical)
-        imageView.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        imageView.setContentCompressionResistancePriority(.defaultLow, for: .vertical)
-
+    func makeNSView(context: Context) -> ImageAnalysisOverlayView {
         let overlay = ImageAnalysisOverlayView()
-        overlay.translatesAutoresizingMaskIntoConstraints = false
-        overlay.preferredInteractionTypes = .automatic
-        overlay.trackingImageView = imageView
+        overlay.delegate = context.coordinator
+        overlay.preferredInteractionTypes = []
 
         let menu = NSMenu()
-        let menuDelegate = OverlayMenuDelegate()
-        menuDelegate.provider = customMenuItems
-        menuDelegate.analysis = analysis
-        menu.delegate = menuDelegate
+        menu.delegate = context.coordinator.menuDelegate
         overlay.menu = menu
-
-        container.addSubview(imageView)
-        container.addSubview(overlay)
-
-        NSLayoutConstraint.activate([
-            imageView.leadingAnchor.constraint(equalTo: container.leadingAnchor),
-            imageView.trailingAnchor.constraint(equalTo: container.trailingAnchor),
-            imageView.topAnchor.constraint(equalTo: container.topAnchor),
-            imageView.bottomAnchor.constraint(equalTo: container.bottomAnchor),
-            overlay.leadingAnchor.constraint(equalTo: imageView.leadingAnchor),
-            overlay.trailingAnchor.constraint(equalTo: imageView.trailingAnchor),
-            overlay.topAnchor.constraint(equalTo: imageView.topAnchor),
-            overlay.bottomAnchor.constraint(equalTo: imageView.bottomAnchor),
-        ])
-
-        context.coordinator.imageView = imageView
-        context.coordinator.overlay = overlay
-        context.coordinator.menuDelegate = menuDelegate
-        return container
+        return overlay
     }
 
-    func updateNSView(_ nsView: NSView, context: Context) {
-        guard let imageView = context.coordinator.imageView,
-              let overlay = context.coordinator.overlay else { return }
-        if imageView.image != image {
-            imageView.image = image
-        }
+    func updateNSView(_ overlay: ImageAnalysisOverlayView, context: Context) {
         if (overlay.analysis as AnyObject?) !== (analysis as AnyObject?) {
             overlay.analysis = analysis
         }
-        context.coordinator.menuDelegate?.provider = customMenuItems
-        context.coordinator.menuDelegate?.analysis = analysis
+        context.coordinator.menuDelegate.provider = customMenuItems
+        context.coordinator.menuDelegate.analysis = analysis
         let wantsInteraction = isInteractive && analysis != nil
         let desired: ImageAnalysisOverlayView.InteractionTypes = wantsInteraction ? .automatic : []
         if overlay.preferredInteractionTypes != desired {
@@ -713,10 +736,13 @@ private struct LiveTextImageView: NSViewRepresentable {
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
-    final class Coordinator {
-        weak var imageView: NSImageView?
-        weak var overlay: ImageAnalysisOverlayView?
-        var menuDelegate: OverlayMenuDelegate?
+    final class Coordinator: NSObject, ImageAnalysisOverlayViewDelegate {
+        let menuDelegate = OverlayMenuDelegate()
+
+        /// The overlay's frame is the photo's frame.
+        func contentsRect(for overlayView: ImageAnalysisOverlayView) -> CGRect {
+            CGRect(x: 0, y: 0, width: 1, height: 1)
+        }
     }
 }
 
@@ -753,6 +779,8 @@ private final class EnabledBox {
 private struct ZoomablePhotoView: View {
     let media: Media
     let url: URL
+    /// The timeline's thumbnail, shown while the full-size photo loads.
+    let previewURL: URL
     @Binding var isZoomed: Bool
     @Binding var command: ZoomCommand?
     let isEnabled: Bool
@@ -769,19 +797,38 @@ private struct ZoomablePhotoView: View {
         let _ = { enabledBox.isEnabled = isEnabled }()
         return Group {
             if let nsImage = liveText.nsImage {
-                LiveTextImageView(
-                    image: nsImage,
-                    analysis: liveText.analysis,
-                    isInteractive: !state.isZoomed,
-                    customMenuItems: customMenuItems
-                )
+                // SwiftUI draws the photo, so zooming and panning only change
+                // a layer transform. Live Text sits above it at the unzoomed
+                // size and steps aside while zoomed, when its text boxes
+                // wouldn't line up anyway.
+                ZStack {
+                    Group {
+                        if liveText.isAnimated {
+                            AnimatedImageView(image: nsImage)
+                        } else {
+                            Image(nsImage: nsImage)
+                                .resizable()
+                                .interpolation(.high)
+                        }
+                    }
+                    .scaleEffect(state.scale)
+                    .offset(state.offset)
+
+                    LiveTextOverlay(
+                        analysis: liveText.analysis,
+                        isInteractive: !state.isZoomed,
+                        customMenuItems: customMenuItems
+                    )
+                    .opacity(state.isZoomed ? 0 : 1)
+                    .allowsHitTesting(!state.isZoomed)
+                    .animation(nil, value: state.isZoomed)
+                }
                 .aspectRatio(
                     nsImage.size.width / max(nsImage.size.height, 1),
                     contentMode: .fit
                 )
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .scaleEffect(state.scale)
-                .offset(state.offset)
+                .contentShape(Rectangle())
                 .gesture(imageMagnificationGesture)
                 .simultaneousGesture(imagePanGesture)
                 .onTapGesture(count: 2) {
@@ -805,7 +852,7 @@ private struct ZoomablePhotoView: View {
             }
         }
         .task(id: url) {
-            liveText.load(url: url)
+            liveText.load(url: url, previewURL: previewURL)
         }
         .onAppear {
             enabledBox.isEnabled = isEnabled
@@ -1253,20 +1300,31 @@ private final class SwipeMonitorView: NSView {
     }
 }
 
+/// Reports the hosting window when the view moves into or out of one. It
+/// doesn't report on every SwiftUI update, which happen on each zoom step.
 private struct WindowAccessor: NSViewRepresentable {
     var onResolve: (NSWindow?) -> Void
 
-    func makeNSView(context: Context) -> NSView {
-        let view = NSView(frame: .zero)
-        DispatchQueue.main.async { [weak view] in
-            onResolve(view?.window)
-        }
+    func makeNSView(context: Context) -> WindowReportingView {
+        let view = WindowReportingView(frame: .zero)
+        view.onResolve = onResolve
         return view
     }
 
-    func updateNSView(_ nsView: NSView, context: Context) {
-        DispatchQueue.main.async { [weak nsView] in
-            onResolve(nsView?.window)
+    func updateNSView(_ nsView: WindowReportingView, context: Context) {
+        nsView.onResolve = onResolve
+    }
+}
+
+private final class WindowReportingView: NSView {
+    var onResolve: ((NSWindow?) -> Void)?
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        // Deferred so the callback never changes SwiftUI state mid-update.
+        let window = self.window
+        DispatchQueue.main.async { [weak self] in
+            self?.onResolve?(window)
         }
     }
 }

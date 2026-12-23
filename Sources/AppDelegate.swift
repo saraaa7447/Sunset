@@ -40,6 +40,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     )
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        ImageCache.configureURLCache()
         FontLoader.registerFonts()
         buildMenu()
         installPageKeyMonitor()
@@ -83,10 +84,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         let root = AppRootView()
             .environmentObject(store)
             .environmentObject(model)
+            .environment(\.unobservedModel, model)
             .environmentObject(model.sidebarLayout)
             .environmentObject(live)
+            .environment(\.unobservedLive, live)
             .environmentObject(systemNotifications)
             .environmentObject(windows)
+            .environment(\.unobservedWindows, windows)
 
         let controller = MainWindowController(
             model: model,

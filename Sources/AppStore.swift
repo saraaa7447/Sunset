@@ -125,10 +125,31 @@ final class AppStore: ObservableObject {
         // avoids persistence calls all over the store.
         objectWillChange
             .sink { [weak self] _ in
-                // Any change can affect a timeline. Drop derived timelines
-                // before the next view read.
-                self?.timelineCache.removeAll(keepingCapacity: true)
                 self?.scheduleCachePersist()
+            }
+            .store(in: &cacheObservers)
+
+        // Derived timelines depend only on the skeet collections below; mute
+        // and timeline filters are part of the cache key. Clearing on every
+        // store change (unread counts, conversations, profiles) made every
+        // view read re-filter and re-sort whole feeds.
+        let timelineInputs: [AnyPublisher<Void, Never>] = [
+            $homeSkeets.map { _ in () }.eraseToAnyPublisher(),
+            $followingSkeets.map { _ in () }.eraseToAnyPublisher(),
+            $bookmarkedSkeets.map { _ in () }.eraseToAnyPublisher(),
+            $searchSkeets.map { _ in () }.eraseToAnyPublisher(),
+            $savedSearchSkeetsByID.map { _ in () }.eraseToAnyPublisher(),
+            $profileSkeets.map { _ in () }.eraseToAnyPublisher(),
+            $profileTabSkeets.map { _ in () }.eraseToAnyPublisher(),
+            $listSkeets.map { _ in () }.eraseToAnyPublisher(),
+            $skeetReplies.map { _ in () }.eraseToAnyPublisher(),
+            $detailSkeets.map { _ in () }.eraseToAnyPublisher()
+        ]
+        Publishers.MergeMany(timelineInputs)
+            .sink { [weak self] _ in
+                // @Published emits before the new value is stored, and no
+                // view reads in between, so the next read rebuilds.
+                self?.timelineCache.removeAll(keepingCapacity: true)
             }
             .store(in: &cacheObservers)
     }
@@ -180,8 +201,14 @@ final class AppStore: ObservableObject {
                 if let cached = profileSkeets[key] {
                     // Replies and reskeets belong in their own tabs. Filter
                     // them out here even if a cache or response includes them.
+                    // A skeet by someone else can only be here as a repost,
+                    // even if a cached copy lost its repost marker.
                     skeets = cached
-                        .filter { $0.replyToID == nil && !$0.isReskeet }
+                        .filter {
+                            $0.replyToID == nil
+                                && !$0.isReskeet
+                                && Self.isAuthored($0, by: account)
+                        }
                         .sorted { $0.date > $1.date }
                 } else {
                     var seen = Set<String>()
@@ -208,7 +235,7 @@ final class AppStore: ObservableObject {
             } else if tab == .reskeets {
                 guard let cached = profileTabSkeets[key] else { return [] }
                 skeets = cached
-                    .filter(\.isReskeet)
+                    .filter { $0.isReskeet || !Self.isAuthored($0, by: account) }
                     .sorted { $0.date > $1.date }
             } else {
                 guard let cached = profileTabSkeets[key] else { return [] }
@@ -216,6 +243,13 @@ final class AppStore: ObservableObject {
             }
             return skeets
         }
+    }
+
+    private static func isAuthored(_ skeet: Skeet, by account: Account) -> Bool {
+        if !account.id.isEmpty, !skeet.author.id.isEmpty {
+            return skeet.author.id == account.id
+        }
+        return skeet.author.handle.caseInsensitiveCompare(account.handle) == .orderedSame
     }
 
     private func cachedTimeline(
@@ -300,13 +334,13 @@ final class AppStore: ObservableObject {
             return lhs.date > rhs.date
         }
         for skeet in candidates
-            where !hidden.contains(Self.canonicalSkeetID(skeet.id)) {
+            where !hidden.contains(SkeetID.uri(skeet.id)) {
             if let contextID = skeet.replyContext?.statusID {
-                hidden.insert(Self.canonicalSkeetID(contextID))
+                hidden.insert(SkeetID.uri(contextID))
             }
         }
         guard !hidden.isEmpty else { return skeets }
-        return skeets.filter { !hidden.contains(Self.canonicalSkeetID($0.id)) }
+        return skeets.filter { !hidden.contains(SkeetID.uri($0.id)) }
     }
 
     private func profileCacheKey(handle: String, tab: ProfileTab) -> String {
@@ -337,17 +371,13 @@ final class AppStore: ObservableObject {
             keys.append(trimmed)
         }
 
-        let canonicalID = Self.canonicalSkeetID(skeet.id)
-        let canonicalStatusID = Self.canonicalSkeetID(skeet.statusID)
+        let canonicalID = SkeetID.uri(skeet.id)
+        let canonicalStatusID = SkeetID.uri(skeet.statusID)
         add(skeet.id)
         add(skeet.statusID)
         add(canonicalID)
         add(canonicalStatusID)
         return keys
-    }
-
-    static func canonicalSkeetID(_ value: String) -> String {
-        value.split(separator: "|", maxSplits: 1).first.map(String.init) ?? value
     }
 
     /// True once a detail request has supplied a reply list, even when that
@@ -380,13 +410,13 @@ final class AppStore: ObservableObject {
     /// Tombstoned replies are excluded so a retained deleted reply does not
     /// make every reopen look out of date.
     func replyThreadDirectCount(for skeet: Skeet) -> Int {
-        let rootIDs = Set(replyThreadKeys(for: skeet).map(Self.canonicalSkeetID))
+        let rootIDs = Set(replyThreadKeys(for: skeet).map(SkeetID.uri))
         var seen = Set<String>()
         return storedReplies(for: skeet).reduce(into: 0) { count, reply in
             guard reply.deletedAt == nil,
-                  let parentID = reply.replyToID.map(Self.canonicalSkeetID),
+                  let parentID = reply.replyToID.map(SkeetID.uri),
                   rootIDs.contains(parentID) else { return }
-            if seen.insert(Self.canonicalSkeetID(reply.id)).inserted {
+            if seen.insert(SkeetID.uri(reply.id)).inserted {
                 count += 1
             }
         }
@@ -394,11 +424,11 @@ final class AppStore: ObservableObject {
 
     /// Canonical IDs of the replies cached for this thread.
     func replyThreadIDs(skeetID: String) -> Set<String> {
-        let root = Self.canonicalSkeetID(skeetID)
+        let root = SkeetID.uri(skeetID)
         var ids = Set<String>()
-        for (key, replies) in skeetReplies where Self.canonicalSkeetID(key) == root {
+        for (key, replies) in skeetReplies where SkeetID.uri(key) == root {
             for reply in replies {
-                ids.insert(Self.canonicalSkeetID(reply.id))
+                ids.insert(SkeetID.uri(reply.id))
             }
         }
         return ids
@@ -481,15 +511,15 @@ final class AppStore: ObservableObject {
     }
 
     func skeet(withID id: String) -> Skeet? {
-        let canonical = Self.canonicalSkeetID(id)
+        let canonical = SkeetID.uri(id)
         if let skeet = skeetsByID[id] ?? skeetsByID[canonical] { return skeet }
         if let skeet = detailSkeets[id] ?? detailSkeets[canonical] {
             indexSkeet(skeet)
             return skeet
         }
         if let skeet = detailSkeets.values.first(where: {
-            $0.id == id || $0.id == canonical || Self.canonicalSkeetID($0.id) == canonical
-            || Self.canonicalSkeetID($0.statusID) == canonical
+            $0.id == id || $0.id == canonical || SkeetID.uri($0.id) == canonical
+            || SkeetID.uri($0.statusID) == canonical
         }) {
             indexSkeet(skeet)
             return skeet
@@ -497,8 +527,8 @@ final class AppStore: ObservableObject {
 
         func find<C: Swift.Collection>(_ collection: C) -> Skeet? where C.Element == Skeet {
             guard let skeet = collection.first(where: {
-                $0.id == id || $0.id == canonical || Self.canonicalSkeetID($0.id) == canonical
-                || Self.canonicalSkeetID($0.statusID) == canonical
+                $0.id == id || $0.id == canonical || SkeetID.uri($0.id) == canonical
+                || SkeetID.uri($0.statusID) == canonical
             }) else { return nil }
             indexSkeet(skeet)
             return skeet
@@ -655,13 +685,35 @@ final class AppStore: ObservableObject {
         }
     }
 
+    /// Result of prepending new posts to Home or Following.
+    struct FeedMerge {
+        let added: Int
+        /// Older posts fell off the bottom because of the feed cap.
+        let trimmedOlder: Bool
+    }
+
+    /// Home and Following keep at most this many posts after new ones are
+    /// prepended. Without a cap they grew for the whole session, and every
+    /// change re-filtered, re-sorted, and re-saved the entire feed.
+    static let maximumFeedSkeets = 1_000
+
+    /// Posts per feed written to the on-disk snapshot, which is decoded at
+    /// launch. Restoring the newest page or so is enough to paint instantly.
+    private let maximumPersistedFeedSkeets = 200
+
+    private static func capped(_ skeets: [Skeet]) -> (skeets: [Skeet], trimmed: Bool) {
+        guard skeets.count > maximumFeedSkeets else { return (skeets, false) }
+        return (Array(skeets.prefix(maximumFeedSkeets)), true)
+    }
+
     @discardableResult
-    func mergeHomeSkeets(_ skeets: [Skeet]) -> Int {
+    func mergeHomeSkeets(_ skeets: [Skeet]) -> FeedMerge {
         archiveIngest(skeets: skeets)
         let merged = prependUnique(homeSkeets, skeets)
-        homeSkeets = merged.skeets
+        let capped = Self.capped(merged.skeets)
+        homeSkeets = capped.skeets
         objectWillChange.send()
-        return merged.added
+        return FeedMerge(added: merged.added, trimmedOlder: capped.trimmed)
     }
 
     @discardableResult
@@ -724,6 +776,21 @@ final class AppStore: ObservableObject {
     }
 
     private func mergingActionState(_ existing: Skeet, _ fresh: Skeet) -> Skeet {
+        // A skeet posted from this app may be a stand-in made before Bluesky
+        // indexed it, without its images or quote. Rows are otherwise kept as
+        // they are, so the stand-in stayed. Take the indexed content then,
+        // keeping what belongs to the row.
+        if (existing.media.isEmpty && !fresh.media.isEmpty)
+            || (existing.quotedSkeet == nil && fresh.quotedSkeet != nil) {
+            var healed = fresh
+            healed.isReskeet = existing.isReskeet
+            if healed.replyContext == nil {
+                healed.replyContext = existing.replyContext
+            }
+            healed.deletedAt = existing.deletedAt
+            healed.deletedReason = existing.deletedReason
+            return healed
+        }
         var merged = existing
         merged.replyCount = fresh.replyCount
         merged.replyDisabled = fresh.replyDisabled
@@ -733,19 +800,17 @@ final class AppStore: ObservableObject {
         merged.isLiked = fresh.isLiked
         merged.isReskeeted = fresh.isReskeeted
         merged.isBookmarked = fresh.isBookmarked
-        if let poll = fresh.poll {
-            merged.poll = poll
-        }
         return merged
     }
 
     @discardableResult
-    func mergeFollowingSkeets(_ skeets: [Skeet]) -> Int {
+    func mergeFollowingSkeets(_ skeets: [Skeet]) -> FeedMerge {
         archiveIngest(skeets: skeets)
         let merged = prependUnique(followingSkeets, skeets)
-        followingSkeets = merged.skeets
+        let capped = Self.capped(merged.skeets)
+        followingSkeets = capped.skeets
         objectWillChange.send()
-        return merged.added
+        return FeedMerge(added: merged.added, trimmedOlder: capped.trimmed)
     }
 
     @discardableResult
@@ -913,9 +978,9 @@ final class AppStore: ObservableObject {
         touchCache("replies", key: skeetID)
         let current = skeetReplies[skeetID] ?? []
         let deletedIDs = Set(
-            current.filter { $0.deletedAt != nil }.map { Self.canonicalSkeetID($0.id) }
+            current.filter { $0.deletedAt != nil }.map { SkeetID.uri($0.id) }
         )
-        let incomingIDs = Set(replies.map { Self.canonicalSkeetID($0.id) })
+        let incomingIDs = Set(replies.map { SkeetID.uri($0.id) })
         let reappeared = deletedIDs.intersection(incomingIDs)
         archiveIngest(skeets: replies)
         for id in reappeared {
@@ -925,7 +990,7 @@ final class AppStore: ObservableObject {
         var rows = merged.skeets
         // A reply that reappears on a later page clears its local tombstone.
         if !reappeared.isEmpty {
-            for index in rows.indices where reappeared.contains(Self.canonicalSkeetID(rows[index].id)) {
+            for index in rows.indices where reappeared.contains(SkeetID.uri(rows[index].id)) {
                 rows[index].deletedAt = nil
                 rows[index].deletedReason = nil
             }
@@ -937,6 +1002,19 @@ final class AppStore: ObservableObject {
         return merged.added
     }
 
+    /// Adds a reply posted from this app to its parent's thread and bumps the
+    /// parent's reply count, so the detail view shows it before Bluesky has
+    /// indexed it.
+    func addLocalReply(_ reply: Skeet, to parentID: String) {
+        let parent = SkeetID.uri(parentID)
+        guard !parent.isEmpty else { return }
+        let added = appendReplies(skeetID: parent, replies: [reply])
+        guard added > 0 else { return }
+        mutateSkeet(id: parent) { skeet in
+            skeet.replyCount += 1
+        }
+    }
+
     /// A background detail refresh should update the first page without
     /// throwing away pages the user already loaded. An empty refresh is also
     /// not proof that every reply disappeared, so keep the existing rows.
@@ -944,9 +1022,9 @@ final class AppStore: ObservableObject {
         touchCache("replies", key: skeetID)
         let current = skeetReplies[skeetID] ?? []
         let deletedIDs = Set(
-            current.filter { $0.deletedAt != nil }.map { Self.canonicalSkeetID($0.id) }
+            current.filter { $0.deletedAt != nil }.map { SkeetID.uri($0.id) }
         )
-        let incomingIDs = Set(replies.map { Self.canonicalSkeetID($0.id) })
+        let incomingIDs = Set(replies.map { SkeetID.uri($0.id) })
         let reappeared = deletedIDs.intersection(incomingIDs)
         archiveIngest(skeets: replies)
         for id in reappeared {
@@ -956,7 +1034,7 @@ final class AppStore: ObservableObject {
         var rows = merged.skeets
         // A reply that is back in the thread clears its local tombstone.
         if !reappeared.isEmpty {
-            for index in rows.indices where reappeared.contains(Self.canonicalSkeetID(rows[index].id)) {
+            for index in rows.indices where reappeared.contains(SkeetID.uri(rows[index].id)) {
                 rows[index].deletedAt = nil
                 rows[index].deletedReason = nil
             }
@@ -972,13 +1050,13 @@ final class AppStore: ObservableObject {
         states: [String: ReplyActionState]
     ) {
         guard !states.isEmpty else { return }
-        let root = Self.canonicalSkeetID(skeetID)
-        let keys = skeetReplies.keys.filter { Self.canonicalSkeetID($0) == root }
+        let root = SkeetID.uri(skeetID)
+        let keys = skeetReplies.keys.filter { SkeetID.uri($0) == root }
         var changed = false
         for key in keys {
             guard var rows = skeetReplies[key] else { continue }
             for index in rows.indices {
-                guard let state = states[Self.canonicalSkeetID(rows[index].id)] else {
+                guard let state = states[SkeetID.uri(rows[index].id)] else {
                     continue
                 }
                 rows[index].replyCount = state.replyCount
@@ -1001,32 +1079,39 @@ final class AppStore: ObservableObject {
     /// Marks replies that are gone from the server but still have a saved
     /// copy locally. The rows stay visible with the same "Deleted" badge the
     /// timeline uses.
+    /// - Returns: The IDs actually marked. Replies from the last few minutes
+    ///   are skipped: a reply just posted from this app can be missing from
+    ///   the thread until Bluesky indexes it.
+    @discardableResult
     func markRepliesDeleted(
         skeetID: String,
         missingIDs: Set<String>,
         reason: String = "Deleted from Bluesky"
-    ) {
-        guard !missingIDs.isEmpty else { return }
-        let root = Self.canonicalSkeetID(skeetID)
-        let keys = skeetReplies.keys.filter { Self.canonicalSkeetID($0) == root }
+    ) -> Set<String> {
+        guard !missingIDs.isEmpty else { return [] }
+        let root = SkeetID.uri(skeetID)
+        let keys = skeetReplies.keys.filter { SkeetID.uri($0) == root }
         let now = Date()
-        var changed = false
+        var marked: Set<String> = []
         for key in keys {
             guard var rows = skeetReplies[key] else { continue }
             for index in rows.indices {
-                let id = Self.canonicalSkeetID(rows[index].id)
-                guard missingIDs.contains(id), rows[index].deletedAt == nil else {
+                let id = SkeetID.uri(rows[index].id)
+                guard missingIDs.contains(id),
+                      rows[index].deletedAt == nil,
+                      now.timeIntervalSince(rows[index].date) > 300 else {
                     continue
                 }
                 rows[index].deletedAt = now
                 rows[index].deletedReason = reason
-                changed = true
+                marked.insert(id)
             }
             skeetReplies[key] = rows
         }
-        if changed {
+        if !marked.isEmpty {
             objectWillChange.send()
         }
+        return marked
     }
 
     /// Moves a cached reply thread when a detail request resolves an alias
@@ -1139,16 +1224,16 @@ final class AppStore: ObservableObject {
     /// Ensures a skeet exists in mutable caches so optimistic toggles work
     /// for detail/placeholder rows that aren't in feed arrays.
     private func ensureSkeetCached(_ skeet: Skeet) {
-        let canonical = Self.canonicalSkeetID(skeet.id)
+        let canonical = SkeetID.uri(skeet.id)
         if skeetsByID[skeet.id] != nil || skeetsByID[canonical] != nil
             || detailSkeets[skeet.id] != nil || detailSkeets[canonical] != nil {
             return
         }
         // Present in a feed array? mutateSkeet will find it.
-        if homeSkeets.contains(where: { Self.canonicalSkeetID($0.id) == canonical })
-            || followingSkeets.contains(where: { Self.canonicalSkeetID($0.id) == canonical })
-            || bookmarkedSkeets.contains(where: { Self.canonicalSkeetID($0.id) == canonical })
-            || searchSkeets.contains(where: { Self.canonicalSkeetID($0.id) == canonical }) {
+        if homeSkeets.contains(where: { SkeetID.uri($0.id) == canonical })
+            || followingSkeets.contains(where: { SkeetID.uri($0.id) == canonical })
+            || bookmarkedSkeets.contains(where: { SkeetID.uri($0.id) == canonical })
+            || searchSkeets.contains(where: { SkeetID.uri($0.id) == canonical }) {
             return
         }
         detailSkeets[skeet.id] = skeet
@@ -1172,12 +1257,6 @@ final class AppStore: ObservableObject {
         mutateSkeet(id: skeetID) { skeet in
             skeet.isBookmarked = isBookmarked
             skeet.bookmarkCount = max(0, bookmarkCount)
-        }
-    }
-
-    func updatePoll(skeetID: String, poll: SkeetPollInfo) {
-        mutateSkeet(id: skeetID) { skeet in
-            skeet.poll = poll
         }
     }
 
@@ -1294,6 +1373,9 @@ final class AppStore: ObservableObject {
         if replacement.replyContext == nil {
             replacement.replyContext = skeets[index].replyContext
         }
+        // A detail fetch returns the bare skeet. Swapping it into a repost
+        // row dropped the marker, and the repost moved into Skeets.
+        replacement.isReskeet = skeets[index].isReskeet
         skeets.removeAll { $0.id == skeet.id }
         let insertionIndex = min(index, skeets.count)
         skeets.insert(replacement, at: insertionIndex)
@@ -1302,10 +1384,13 @@ final class AppStore: ObservableObject {
     /// Applies an interaction change to every cached copy. Only the changed
     /// skeet is re-indexed, not the whole ID index.
     private func mutateSkeet(id: String, _ transform: (inout Skeet) -> Void) {
-        var updated = mutate(&homeSkeets, id: id, transform)
-        if updated == nil { updated = mutate(&followingSkeets, id: id, transform) }
-        if updated == nil { updated = mutate(&bookmarkedSkeets, id: id, transform) }
-        if updated == nil { updated = mutate(&searchSkeets, id: id, transform) }
+        // Every cache that holds a copy must change. Home and Following hold
+        // the same posts, so stopping at the first hit left stale copies.
+        let home = mutate(&homeSkeets, id: id, transform)
+        let following = mutate(&followingSkeets, id: id, transform)
+        let bookmarked = mutate(&bookmarkedSkeets, id: id, transform)
+        let search = mutate(&searchSkeets, id: id, transform)
+        var updated = home ?? following ?? bookmarked ?? search
 
         for searchID in Array(savedSearchSkeetsByID.keys) {
             guard var skeets = savedSearchSkeetsByID[searchID] else { continue }
@@ -1343,13 +1428,16 @@ final class AppStore: ObservableObject {
                 if updated == nil { updated = result }
             }
         }
-        let canonical = Self.canonicalSkeetID(id)
+        let canonical = SkeetID.uri(id)
         let detailKey = detailSkeets[id] != nil ? id : (detailSkeets[canonical] != nil ? canonical : nil)
         if let detailKey, var detail = detailSkeets[detailKey] {
             transform(&detail)
             detailSkeets[detailKey] = detail
             if detail.id != detailKey { detailSkeets[detail.id] = detail }
             if updated == nil { updated = detail }
+        }
+        if let notified = mutateNotificationSkeets(id: id, transform), updated == nil {
+            updated = notified
         }
 
         if let updated {
@@ -1362,21 +1450,73 @@ final class AppStore: ObservableObject {
         objectWillChange.send()
     }
 
+    /// Notification rows keep their own copy of the subject skeet. Likes and
+    /// reskeets from the notification row or anywhere else must reach it, or
+    /// the row and the detail view show different state.
+    @discardableResult
+    private func mutateNotificationSkeets(
+        id: String,
+        _ transform: (inout Skeet) -> Void
+    ) -> Skeet? {
+        let canonical = SkeetID.uri(id)
+        func matchingIndices(_ items: [NotificationItem]) -> [Int] {
+            items.indices.filter { index in
+                guard let skeet = items[index].skeet else { return false }
+                return SkeetID.uri(skeet.id) == canonical
+            }
+        }
+
+        var updated: Skeet?
+        let allIndices = matchingIndices(notifications)
+        if !allIndices.isEmpty {
+            var items = notifications
+            for index in allIndices {
+                transform(&items[index].skeet!)
+                updated = items[index].skeet
+            }
+            notifications = items
+        }
+        for filter in Array(notificationsByFilter.keys) {
+            guard var items = notificationsByFilter[filter] else { continue }
+            let indices = matchingIndices(items)
+            guard !indices.isEmpty else { continue }
+            for index in indices {
+                transform(&items[index].skeet!)
+                if updated == nil { updated = items[index].skeet }
+            }
+            notificationsByFilter[filter] = items
+        }
+        return updated
+    }
+
+    /// Puts a freshly fetched skeet into the notification rows that show it.
+    func refreshNotificationSkeets(with skeet: Skeet) {
+        guard !skeet.isBlocked, skeet.author.handle != "blocked" else { return }
+        if mutateNotificationSkeets(id: skeet.id, { $0 = skeet }) != nil {
+            objectWillChange.send()
+        }
+    }
+
     @discardableResult
     private func mutate(
         _ skeets: inout [Skeet],
         id: String,
         _ transform: (inout Skeet) -> Void
     ) -> Skeet? {
-        let canonical = Self.canonicalSkeetID(id)
+        let canonical = SkeetID.uri(id)
         guard let index = skeets.firstIndex(where: {
-            $0.id == id || $0.id == canonical || Self.canonicalSkeetID($0.id) == canonical
+            $0.id == id || $0.id == canonical || SkeetID.uri($0.id) == canonical
         }) else { return nil }
         transform(&skeets[index])
         return skeets[index]
     }
 
     func setAuthenticatedAccount(_ account: Account) {
+        if cacheAccountID != account.id {
+            // Save the previous account's latest state. Its pending debounced
+            // save is tied to its ID and would be dropped after the switch.
+            flushCache()
+        }
         clearLiveData()
         cacheAccountID = account.id
         accounts = [account]
@@ -1399,6 +1539,17 @@ final class AppStore: ObservableObject {
             TabCacheStore.shared.flush()
         }
         ScrollPositionStore.clearAll()
+        accounts = []
+        currentAccountIndex = 0
+        clearLiveData()
+        objectWillChange.send()
+    }
+
+    /// Ends a session without deleting the account's cached timelines, so
+    /// signing back in restores them. Used when an account switch fails.
+    func endSession() {
+        flushCache()
+        cacheAccountID = nil
         accounts = []
         currentAccountIndex = 0
         clearLiveData()
@@ -1429,22 +1580,6 @@ final class AppStore: ObservableObject {
         cacheLastUsed = [:]
         searchAccounts = []
         searchSkeets = []
-    }
-
-    func selectAccount(_ account: Account) {
-        guard let index = accounts.firstIndex(where: { $0.id == account.id }) else { return }
-        guard account.id != currentAccount.id else { return }
-
-        flushCache()
-        currentAccountIndex = index
-        cacheAccountID = account.id
-        clearLiveData()
-        if let snapshot = TabCacheStore.shared.snapshot(for: account.id) {
-            restoreCache(snapshot)
-        }
-        profiles[account.handle.lowercased()] = account
-        objectWillChange.send()
-        scheduleCachePersist()
     }
 
     private func scheduleCachePersist() {
@@ -1482,8 +1617,8 @@ final class AppStore: ObservableObject {
         }
         return TabCacheSnapshot(
             savedAt: Date(),
-            homeSkeets: homeSkeets,
-            followingSkeets: followingSkeets,
+            homeSkeets: Array(homeSkeets.prefix(maximumPersistedFeedSkeets)),
+            followingSkeets: Array(followingSkeets.prefix(maximumPersistedFeedSkeets)),
             bookmarkedSkeets: bookmarkedSkeets,
             notifications: notifications,
             notificationsByFilter: filterCache,
@@ -1886,22 +2021,22 @@ final class AppStore: ObservableObject {
         from incoming: NotificationItem
     ) -> NotificationItem {
         var copy = item
+        // The refresh is authoritative for the subject skeet. Keeping the
+        // cached copy froze its counts at whatever they were when the
+        // notification first arrived, usually 0 for a new reply or mention.
+        // Cached reply rows may also hold the parent post as `skeet`.
         if let incomingSkeet = incoming.skeet {
-            // Cached reply rows may hold the parent post as `skeet`. The
-            // refresh is authoritative for the reply subject.
-            if copy.skeet == nil
-                || (copy.type == .reply && copy.skeet?.id != incomingSkeet.id) {
-                copy.skeet = incomingSkeet
-            }
+            copy.skeet = incomingSkeet
         }
         if !(incoming.replyText ?? "").isEmpty,
            copy.type == .reply || (copy.replyText ?? "").isEmpty {
             copy.replyText = incoming.replyText
         }
-        if copy.replyContext == nil, incoming.replyContext != nil {
+        if incoming.replyContext != nil {
             copy.replyContext = incoming.replyContext
         }
-        if incoming.groupedSkeets.count > copy.groupedSkeets.count {
+        if !incoming.groupedSkeets.isEmpty,
+           incoming.groupedSkeets.count >= copy.groupedSkeets.count {
             copy.groupedSkeets = incoming.groupedSkeets
         }
         if copy.type != incoming.type {

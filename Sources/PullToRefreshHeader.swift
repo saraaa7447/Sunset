@@ -33,12 +33,6 @@ final class PullToRefreshState: ObservableObject {
         return true
     }
 
-    func end() {
-        isRefreshing = false
-        isReady = false
-        progress = 0
-    }
-
     /// Hard reset after a refresh (or a cancelled/stale gesture) so no pull
     /// indicator can be left visible.
     func reset() {

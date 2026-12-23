@@ -344,7 +344,7 @@ final class TranslationStore: ObservableObject {
         request.timeoutInterval = 20
         let version = Bundle.main.object(
             forInfoDictionaryKey: "CFBundleShortVersionString"
-        ) as? String ?? "0.3.0"
+        ) as? String ?? "0.4.0"
         request.setValue("Sunset/\(version)", forHTTPHeaderField: "User-Agent")
 
         let (data, response) = try await session.data(for: request)

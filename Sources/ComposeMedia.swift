@@ -49,7 +49,7 @@ enum ComposeMediaError: LocalizedError {
         case .unsupportedVideo:
             return "Choose an MP4 or MOV video."
         case .videoTooLarge:
-            return "Videos must be 100 MB or smaller."
+            return "Videos must be 500 MB or smaller."
         case .videoTooLong:
             return "Videos must be 2 minutes 20 seconds or shorter."
         case .unreadableVideo:
@@ -65,7 +65,7 @@ enum ComposeMedia {
     /// skeet is created, even though the PDS may accept larger uploads.
     static let maxImageBytes = 1_950_000
     static let maxGIFBytes = 15_000_000
-    static let maxVideoBytes = 100_000_000
+    static let maxVideoBytes = 500 * 1024 * 1024
     static let maxVideoDuration: TimeInterval = 140
 
     static let supportedImageMIMETypes: Set<String> = [
@@ -311,7 +311,33 @@ enum ComposeMedia {
             "media_kind": kind.rawValue
         ]
 
-        if kind.isPlayable {
+        if kind == .gif {
+            // Bluesky posts GIFs as video. Convert here, keeping each frame's
+            // delay, rather than letting the timing be lost.
+            let url = FileManager.default.temporaryDirectory
+                .appendingPathComponent("SunsetMedia", isDirectory: true)
+                .appendingPathComponent(UUID().uuidString)
+                .appendingPathExtension("mp4")
+            do {
+                try FileManager.default.createDirectory(
+                    at: url.deletingLastPathComponent(),
+                    withIntermediateDirectories: true
+                )
+                try GIFVideoEncoder.encode(source.data, to: url)
+                try? FileManager.default.setAttributes(
+                    [.posixPermissions: 0o600],
+                    ofItemAtPath: url.path
+                )
+            } catch {
+                try? FileManager.default.removeItem(at: url)
+                payload["error"] = "This GIF could not be converted for posting."
+                return payload
+            }
+            payload["mime_type"] = "video/mp4"
+            payload["path"] = url.path
+            payload["filename"] = (filename as NSString).deletingPathExtension + ".mp4"
+            payload["temporary"] = true
+        } else if kind.isPlayable {
             guard let url = writeTemporaryMedia(
                 data: source.data,
                 filename: filename,

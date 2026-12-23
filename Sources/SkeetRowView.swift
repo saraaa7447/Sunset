@@ -12,6 +12,55 @@ extension EnvironmentValues {
     }
 }
 
+// Non-observing references for rows. Rows only call methods on these
+// objects, but `@EnvironmentObject` subscribes to every published property,
+// so each bridge request, toast, or loading flag re-rendered every visible
+// row. These plain environment values carry the same objects without a
+// subscription. Every host injects them next to `.environmentObject(...)`.
+private struct UnobservedLiveKey: EnvironmentKey {
+    static let defaultValue: LiveDataController? = nil
+}
+
+private struct UnobservedModelKey: EnvironmentKey {
+    static let defaultValue: AppModel? = nil
+}
+
+private struct UnobservedWindowsKey: EnvironmentKey {
+    static let defaultValue: WindowCoordinator? = nil
+}
+
+extension EnvironmentValues {
+    var unobservedLive: LiveDataController? {
+        get { self[UnobservedLiveKey.self] }
+        set { self[UnobservedLiveKey.self] = newValue }
+    }
+
+    var unobservedModel: AppModel? {
+        get { self[UnobservedModelKey.self] }
+        set { self[UnobservedModelKey.self] = newValue }
+    }
+
+    var unobservedWindows: WindowCoordinator? {
+        get { self[UnobservedWindowsKey.self] }
+        set { self[UnobservedWindowsKey.self] = newValue }
+    }
+}
+
+extension Optional {
+    /// Unwraps an injected environment reference. A missing one is a wiring
+    /// bug in the hosting window, so fail loudly instead of silently ignoring
+    /// taps.
+    func injected(_ name: String) -> Wrapped {
+        guard let value = self else {
+            preconditionFailure("\(name) was not injected into this window's environment")
+        }
+        return value
+    }
+}
+
+// Explicit: without @EnvironmentObject members the view is no longer
+// inferred to be main-actor isolated.
+@MainActor
 struct SkeetRowView: View {
     let skeet: Skeet
     /// Replies with an embedded parent render as a connected thread.
@@ -19,15 +68,16 @@ struct SkeetRowView: View {
     var showsActions: Bool = true
     var allowsManagement: Bool = true
 
-    @EnvironmentObject private var store: AppStore
-    @EnvironmentObject private var model: AppModel
-    @EnvironmentObject private var windows: WindowCoordinator
-    @EnvironmentObject private var live: LiveDataController
+    // Not @EnvironmentObject: the row only calls methods on the model, and a
+    // subscription would re-render every row on any app-state change. The
+    // row re-renders when its `skeet` value changes.
+    @Environment(\.unobservedModel) private var modelRef
     @Environment(\.blockedSkeetIDs) private var blockedSkeetIDs
     @State private var isHovered = false
     @State private var showTranslation = false
     @State private var contentWidth: CGFloat = 0
-    @AppStorage(DefaultsKey.moderationMode) private var moderationMode = "server"
+
+    private var model: AppModel { modelRef.injected("AppModel") }
 
     @ViewBuilder
     var body: some View {
@@ -35,64 +85,6 @@ struct SkeetRowView: View {
             ReplyThreadRow(parent: parent, reply: skeet)
         } else {
             normalRow
-        }
-    }
-
-    private var skeetReference: String {
-        skeet.statusID.isEmpty ? skeet.id : skeet.statusID
-    }
-
-    private var currentAuthor: Account {
-        store.profileAccount(for: skeet.author.handle) ?? skeet.author
-    }
-
-    private var authorIsLocallyMuted: Bool {
-        MuteFilterStore.shared.isMuted(currentAuthor)
-    }
-
-    private var authorIsServerMuted: Bool {
-        ServerModerationStore.shared.isMuted(currentAuthor)
-    }
-
-    private var authorMutedInSelectedMode: Bool {
-        moderationMode == "server" ? authorIsServerMuted : authorIsLocallyMuted
-    }
-
-    private func openSkeetActivity() {
-        windows.openSkeetActivity(skeetID: skeetReference)
-    }
-
-    private func toggleAccountMute() {
-        if moderationMode == "server" {
-            Task {
-                await live.setServerMute(
-                    currentAuthor,
-                    muted: !authorIsServerMuted,
-                    model: model
-                )
-            }
-            return
-        }
-
-        if authorIsLocallyMuted {
-            if let filter = MuteFilterStore.shared.filters.first(where: {
-                $0.kind == .account &&
-                $0.value.caseInsensitiveCompare(currentAuthor.handle) == .orderedSame
-            }) {
-                MuteFilterStore.shared.remove(filter)
-                model.showToast("Unmuted @\(currentAuthor.handle)")
-            }
-        } else {
-            MuteFilterStore.shared.add(kind: .account, value: currentAuthor.handle)
-            model.showToast("Muted @\(currentAuthor.handle)")
-        }
-    }
-
-    private func toggleAccountBlock() {
-        if ServerModerationStore.shared.isBlocked(currentAuthor) {
-            Task { await live.unblockUser(currentAuthor, model: model) }
-        } else {
-            Task { await live.blockUser(currentAuthor, model: model) }
         }
     }
 
@@ -169,7 +161,7 @@ struct SkeetRowView: View {
 
                     SkeetBodyText(
                         text: skeet.displayText,
-                        font: Theme.inter(15),
+                        fontSize: 15,
                         color: Theme.textPrimary,
                         lineSpacing: 2,
                         linkFacets: skeet.linkFacets
@@ -186,9 +178,6 @@ struct SkeetRowView: View {
                         )
                     }
 
-                    if skeet.poll != nil {
-                        SkeetPollView(skeet: skeet)
-                    }
 
                     if !skeet.media.isEmpty {
                         MediaCarouselView(
@@ -200,16 +189,13 @@ struct SkeetRowView: View {
 
                     if let quoted = skeet.quotedSkeet {
                         QuotedSkeetView(quoted: quoted) {
+                            let store = AppStore.shared
                             model.openQuotedSkeet(
                                 quoted,
                                 cached: quoted.statusID.flatMap { store.skeet(withID: $0) },
                                 account: store.profileAccount(for: quoted.authorHandle)
                             )
                         }
-                    }
-
-                    if let note = skeet.communityNote {
-                        CommunityNoteView(note: note)
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -226,82 +212,11 @@ struct SkeetRowView: View {
                     contentWidth = width
                 }
             .contextMenu {
-                Button(showTranslation ? "Hide Translation" : "Translate Skeet") {
-                    showTranslation.toggle()
-                }
-                .disabled(skeet.displayText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-
-                Button("Skeet activity") {
-                    openSkeetActivity()
-                }
-
-                if allowsManagement && store.canDelete(skeet) {
-                    Divider()
-                    Button("Delete Skeet", role: .destructive) {
-                        SkeetManagement.confirmDelete(
-                            skeet,
-                            live: live,
-                            model: model
-                        )
-                    }
-                }
-
-                if allowsManagement && skeet.author.id != store.currentAccount.id {
-                    Divider()
-
-                    let currentAuthor = store.profileAccount(for: skeet.author.handle) ?? skeet.author
-                    let isMuted = authorMutedInSelectedMode
-
-                    Button(currentAuthor.isFollowing ? "Unfollow @\(skeet.author.handle)" : "Follow @\(skeet.author.handle)") {
-                        Task { await live.toggleFollow(currentAuthor, model: model) }
-                    }
-
-                    Button("Add/remove from Lists") {
-                        windows.openAddToList(account: currentAuthor)
-                    }
-
-                    Button(isMuted ? "Unmute @\(skeet.author.handle)" : "Mute @\(skeet.author.handle)") {
-                        toggleAccountMute()
-                    }
-
-                    Button(
-                        ServerModerationStore.shared.isBlocked(currentAuthor)
-                            ? "Unblock @\(skeet.author.handle)"
-                            : "Block @\(skeet.author.handle)",
-                        role: ServerModerationStore.shared.isBlocked(currentAuthor)
-                            ? nil : .destructive
-                    ) {
-                        toggleAccountBlock()
-                    }
-
-                    let hashtags = MuteFilterStore.hashtags(in: skeet.displayText)
-                    if !hashtags.isEmpty {
-                        Menu("Mute Hashtag") {
-                            ForEach(hashtags, id: \.self) { hashtag in
-                                Button("#\(hashtag)") {
-                                    MuteFilterStore.shared.add(
-                                        kind: .hashtag,
-                                        value: hashtag
-                                    )
-                                    model.showToast("Muted #\(hashtag)")
-                                }
-                            }
-                        }
-                    }
-
-                    if let domain = MuteFilterStore.firstDomain(
-                        in: skeet.displayText,
-                        linkURL: skeet.linkURL
-                    ) {
-                        Button("Mute \(domain)") {
-                            MuteFilterStore.shared.add(
-                                kind: .domain,
-                                value: domain
-                            )
-                            model.showToast("Muted \(domain)")
-                        }
-                    }
-                }
+                SkeetRowContextMenu(
+                    skeet: skeet,
+                    allowsManagement: allowsManagement,
+                    showTranslation: $showTranslation
+                )
             }
 
             if showsActions, skeet.author.handle != "blocked" {
@@ -322,6 +237,165 @@ struct SkeetRowView: View {
         }
         .onHover { isHovered = $0 }
 
+    }
+}
+
+/// Mute and block actions shared by the row context menu and the More menu,
+/// so the two menus can't drift apart.
+@MainActor
+struct AuthorModerationActions {
+    let author: Account
+    let moderationMode: String
+    let live: LiveDataController
+    let model: AppModel
+
+    var isLocallyMuted: Bool {
+        MuteFilterStore.shared.isMuted(author)
+    }
+
+    var isServerMuted: Bool {
+        ServerModerationStore.shared.isMuted(author)
+    }
+
+    var isMutedInSelectedMode: Bool {
+        moderationMode == "server" ? isServerMuted : isLocallyMuted
+    }
+
+    var isBlocked: Bool {
+        ServerModerationStore.shared.isBlocked(author)
+    }
+
+    func toggleMute() {
+        if moderationMode == "server" {
+            let muted = !isServerMuted
+            Task { await live.setServerMute(author, muted: muted, model: model) }
+            return
+        }
+
+        if isLocallyMuted {
+            if let filter = MuteFilterStore.shared.filters.first(where: {
+                $0.kind == .account &&
+                $0.value.caseInsensitiveCompare(author.handle) == .orderedSame
+            }) {
+                MuteFilterStore.shared.remove(filter)
+                model.showToast("Unmuted @\(author.handle)")
+            }
+        } else {
+            MuteFilterStore.shared.add(kind: .account, value: author.handle)
+            model.showToast("Muted @\(author.handle)")
+        }
+    }
+
+    func toggleBlock() {
+        if isBlocked {
+            Task { await live.unblockUser(author, model: model) }
+        } else {
+            Task { await live.blockUser(author, model: model) }
+        }
+    }
+}
+
+/// Right-click menu for a row. It is the only part of the row that observes
+/// the store (follow and delete state), so a store change rebuilds these
+/// menu items instead of the whole row.
+private struct SkeetRowContextMenu: View {
+    let skeet: Skeet
+    let allowsManagement: Bool
+    @Binding var showTranslation: Bool
+
+    @EnvironmentObject private var store: AppStore
+    @Environment(\.unobservedModel) private var modelRef
+    @Environment(\.unobservedLive) private var liveRef
+    @Environment(\.unobservedWindows) private var windowsRef
+    @AppStorage(DefaultsKey.moderationMode) private var moderationMode = "server"
+
+    private var model: AppModel { modelRef.injected("AppModel") }
+    private var live: LiveDataController { liveRef.injected("LiveDataController") }
+    private var windows: WindowCoordinator { windowsRef.injected("WindowCoordinator") }
+
+    var body: some View {
+        Button(showTranslation ? "Hide Translation" : "Translate Skeet") {
+            showTranslation.toggle()
+        }
+        .disabled(skeet.displayText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+
+        Button("Skeet activity") {
+            windows.openSkeetActivity(
+                skeetID: skeet.statusID.isEmpty ? skeet.id : skeet.statusID
+            )
+        }
+
+        if allowsManagement && store.canDelete(skeet) {
+            Divider()
+            Button("Delete Skeet", role: .destructive) {
+                SkeetManagement.confirmDelete(
+                    skeet,
+                    live: live,
+                    model: model
+                )
+            }
+        }
+
+        if allowsManagement && skeet.author.id != store.currentAccount.id {
+            Divider()
+
+            let currentAuthor = store.profileAccount(for: skeet.author.handle) ?? skeet.author
+            let moderation = AuthorModerationActions(
+                author: currentAuthor,
+                moderationMode: moderationMode,
+                live: live,
+                model: model
+            )
+
+            Button(currentAuthor.isFollowing ? "Unfollow @\(skeet.author.handle)" : "Follow @\(skeet.author.handle)") {
+                Task { await live.toggleFollow(currentAuthor, model: model) }
+            }
+
+            Button("Add/remove from Lists") {
+                windows.openAddToList(account: currentAuthor)
+            }
+
+            Button(moderation.isMutedInSelectedMode ? "Unmute @\(skeet.author.handle)" : "Mute @\(skeet.author.handle)") {
+                moderation.toggleMute()
+            }
+
+            Button(
+                moderation.isBlocked
+                    ? "Unblock @\(skeet.author.handle)"
+                    : "Block @\(skeet.author.handle)",
+                role: moderation.isBlocked ? nil : .destructive
+            ) {
+                moderation.toggleBlock()
+            }
+
+            let hashtags = MuteFilterStore.hashtags(in: skeet.displayText)
+            if !hashtags.isEmpty {
+                Menu("Mute Hashtag") {
+                    ForEach(hashtags, id: \.self) { hashtag in
+                        Button("#\(hashtag)") {
+                            MuteFilterStore.shared.add(
+                                kind: .hashtag,
+                                value: hashtag
+                            )
+                            model.showToast("Muted #\(hashtag)")
+                        }
+                    }
+                }
+            }
+
+            if let domain = MuteFilterStore.firstDomain(
+                in: skeet.displayText,
+                linkURL: skeet.linkURL
+            ) {
+                Button("Mute \(domain)") {
+                    MuteFilterStore.shared.add(
+                        kind: .domain,
+                        value: domain
+                    )
+                    model.showToast("Muted \(domain)")
+                }
+            }
+        }
     }
 }
 
@@ -398,13 +472,20 @@ private struct ReplyThreadRow: View {
     }
 }
 
+@MainActor
 struct SkeetActionRow: View {
     let skeet: Skeet
 
-    @EnvironmentObject private var store: AppStore
-    @EnvironmentObject private var model: AppModel
-    @EnvironmentObject private var live: LiveDataController
-    @EnvironmentObject private var windows: WindowCoordinator
+    // Nothing here is read while rendering; buttons only call methods. Plain
+    // references keep the row from re-rendering on unrelated state changes.
+    @Environment(\.unobservedModel) private var modelRef
+    @Environment(\.unobservedLive) private var liveRef
+    @Environment(\.unobservedWindows) private var windowsRef
+
+    private var model: AppModel { modelRef.injected("AppModel") }
+    private var live: LiveDataController { liveRef.injected("LiveDataController") }
+    private var windows: WindowCoordinator { windowsRef.injected("WindowCoordinator") }
+    private var store: AppStore { .shared }
 
     var body: some View {
         HStack(spacing: 0) {
@@ -439,9 +520,6 @@ struct SkeetActionRow: View {
                 Button("Quote Skeet") {
                     windows.openCompose(quote: skeet)
                 }
-                Button("View Quotes") {
-                    Task { await live.showSkeetUsers(skeet, kind: .quotes) }
-                }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
 
@@ -472,11 +550,7 @@ struct SkeetActionRow: View {
                 count: skeet.bookmarkCount,
                 color: skeet.isBookmarked ? Theme.bookmarkColor : Theme.textSecondary
             ) {
-                let resolved = store.skeet(withID: skeet.id)
-                DebugLog.write("bookmark tap id=\(skeet.id) statusID=\(skeet.statusID) canonical=\(AppStore.canonicalSkeetID(skeet.id)) isBookmarked=\(skeet.isBookmarked) resolvedMatch=\(resolved?.id ?? "nil") resolvedBookmarked=\(resolved?.isBookmarked.description ?? "nil")")
                 store.toggleBookmark(skeet)
-                let after = store.skeet(withID: skeet.id)
-                DebugLog.write("bookmark after mutate resolved=\(after?.id ?? "nil") bookmarked=\(after?.isBookmarked.description ?? "nil")")
                 if live.isConnected {
                     Task { await live.toggleBookmark(skeet, model: model) }
                 }
@@ -509,11 +583,15 @@ enum SkeetManagement {
     }
 }
 
+@MainActor
 private struct SkeetShareMenu: View {
     let skeet: Skeet
 
-    @EnvironmentObject private var model: AppModel
-    @EnvironmentObject private var windows: WindowCoordinator
+    @Environment(\.unobservedModel) private var modelRef
+    @Environment(\.unobservedWindows) private var windowsRef
+
+    private var model: AppModel { modelRef.injected("AppModel") }
+    private var windows: WindowCoordinator { windowsRef.injected("WindowCoordinator") }
     @ObservedObject private var savedFolders = SavedFolderStore.shared
     @State private var isHovered = false
 
@@ -581,30 +659,29 @@ struct SkeetMoreMenu: View {
     let skeet: Skeet
     @Binding var showTranslation: Bool
 
+    // The menu's items depend on the store (follow, own-post state), so it
+    // keeps observing it. Model, live, and windows are only called.
     @EnvironmentObject private var store: AppStore
-    @EnvironmentObject private var model: AppModel
-    @EnvironmentObject private var windows: WindowCoordinator
-    @EnvironmentObject private var live: LiveDataController
+    @Environment(\.unobservedModel) private var modelRef
+    @Environment(\.unobservedLive) private var liveRef
+    @Environment(\.unobservedWindows) private var windowsRef
+
+    private var model: AppModel { modelRef.injected("AppModel") }
+    private var live: LiveDataController { liveRef.injected("LiveDataController") }
+    private var windows: WindowCoordinator { windowsRef.injected("WindowCoordinator") }
     @AppStorage(DefaultsKey.moderationMode) private var moderationMode = "server"
 
     private var skeetReference: String {
         skeet.statusID.isEmpty ? skeet.id : skeet.statusID
     }
 
-    private var currentAuthor: Account {
-        store.profileAccount(for: skeet.author.handle) ?? skeet.author
-    }
-
-    private var authorIsLocallyMuted: Bool {
-        MuteFilterStore.shared.isMuted(currentAuthor)
-    }
-
-    private var authorIsServerMuted: Bool {
-        ServerModerationStore.shared.isMuted(currentAuthor)
-    }
-
-    private var authorMutedInSelectedMode: Bool {
-        moderationMode == "server" ? authorIsServerMuted : authorIsLocallyMuted
+    private var moderation: AuthorModerationActions {
+        AuthorModerationActions(
+            author: store.profileAccount(for: skeet.author.handle) ?? skeet.author,
+            moderationMode: moderationMode,
+            live: live,
+            model: model
+        )
     }
 
     var body: some View {
@@ -637,7 +714,10 @@ struct SkeetMoreMenu: View {
             .disabled(skeet.displayText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
 
             Button {
-                if MuteFilterStore.shared.add(kind: .thread, value: skeetReference) {
+                // Mute from the top so every reply in the conversation hides,
+                // not only replies to this post.
+                let root = skeet.replyRootID ?? skeet.replyToID ?? skeetReference
+                if MuteFilterStore.shared.add(kind: .thread, value: root) {
                     model.showToast("Thread muted")
                 }
             } label: {
@@ -660,10 +740,10 @@ struct SkeetMoreMenu: View {
                 Divider()
 
                 Button {
-                    toggleAccountMute()
+                    moderation.toggleMute()
                 } label: {
                     Label(
-                        authorMutedInSelectedMode
+                        moderation.isMutedInSelectedMode
                             ? "Unmute @\(skeet.author.handle)"
                             : "Mute @\(skeet.author.handle)",
                         systemImage: "person.crop.circle.badge.minus"
@@ -671,10 +751,10 @@ struct SkeetMoreMenu: View {
                 }
 
                 Button {
-                    toggleAccountBlock()
+                    moderation.toggleBlock()
                 } label: {
                     Label(
-                        ServerModerationStore.shared.isBlocked(currentAuthor)
+                        moderation.isBlocked
                             ? "Unblock @\(skeet.author.handle)"
                             : "Block @\(skeet.author.handle)",
                         systemImage: "hand.raised"
@@ -733,40 +813,6 @@ struct SkeetMoreMenu: View {
     private func hidePostForMe() {
         if MuteFilterStore.shared.add(kind: .hiddenPost, value: skeetReference) {
             model.showToast("Post hidden for you")
-        }
-    }
-
-    private func toggleAccountMute() {
-        if moderationMode == "server" {
-            Task {
-                await live.setServerMute(
-                    currentAuthor,
-                    muted: !authorIsServerMuted,
-                    model: model
-                )
-            }
-            return
-        }
-
-        if authorIsLocallyMuted {
-            if let filter = MuteFilterStore.shared.filters.first(where: {
-                $0.kind == .account &&
-                $0.value.caseInsensitiveCompare(currentAuthor.handle) == .orderedSame
-            }) {
-                MuteFilterStore.shared.remove(filter)
-                model.showToast("Unmuted @\(currentAuthor.handle)")
-            }
-        } else {
-            MuteFilterStore.shared.add(kind: .account, value: currentAuthor.handle)
-            model.showToast("Muted @\(currentAuthor.handle)")
-        }
-    }
-
-    private func toggleAccountBlock() {
-        if ServerModerationStore.shared.isBlocked(currentAuthor) {
-            Task { await live.unblockUser(currentAuthor, model: model) }
-        } else {
-            Task { await live.blockUser(currentAuthor, model: model) }
         }
     }
 

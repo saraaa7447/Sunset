@@ -60,6 +60,13 @@ struct AvatarView: View {
     var enablePeek: Bool = true
 
     @State private var showPeek = false
+    @Environment(\.displayScale) private var displayScale
+
+    /// Row-sized avatars use the CDN thumbnail; large ones keep the original.
+    private var imageURL: URL? {
+        guard let url = account.avatarURL else { return nil }
+        return size <= 64 ? AvatarURL.thumbnail(for: url) : url
+    }
 
     var body: some View {
         avatarContent
@@ -84,8 +91,10 @@ struct AvatarView: View {
 
     private var avatarContent: some View {
         Group {
-            if let url = account.avatarURL {
-                CachedAsyncImage(url: url) { phase in
+            if let url = imageURL {
+                // Decode at the drawn size so a few hundred rows don't each
+                // keep a full-resolution bitmap in memory.
+                CachedAsyncImage(url: url, maxPixelSize: size * max(displayScale, 1)) { phase in
                     if let image = phase.image {
                         image
                             .resizable()
@@ -850,7 +859,7 @@ struct QuotedSkeetView: View {
 
                 SkeetBodyText(
                     text: quoted.displayText,
-                    font: Theme.inter(14),
+                    fontSize: 14,
                     color: Theme.textPrimary,
                     lineSpacing: 2,
                     lineLimit: 3,
@@ -897,40 +906,6 @@ struct ReplyContextView: View {
                 onOpen: onOpen
             )
         }
-    }
-}
-
-struct CommunityNoteView: View {
-    let note: CommunityNote
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 5) {
-                Image(systemName: "info.circle.fill")
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundColor(Theme.accent)
-
-                Text("Readers added context")
-                    .font(Theme.inter(13, weight: .bold))
-                    .foregroundColor(Theme.textPrimary)
-            }
-
-            Text(note.text)
-                .font(Theme.inter(14))
-                .foregroundColor(Theme.textPrimary)
-                .lineSpacing(2)
-                .fixedSize(horizontal: false, vertical: true)
-        }
-        .padding(12)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .fill(Theme.textPrimary.opacity(0.025))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .stroke(Theme.chromeSeparator, lineWidth: 1)
-        )
     }
 }
 
@@ -984,7 +959,7 @@ struct AccountRow: View {
                 if !current.bio.isEmpty {
                     SkeetBodyText(
                         text: current.bio,
-                        font: Theme.inter(13),
+                        fontSize: 13,
                         color: Theme.textSecondary,
                         lineLimit: 2
                     )

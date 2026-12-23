@@ -201,18 +201,23 @@ struct TimelineView: View {
             ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(spacing: 0) {
+                        // `skeets` builds a filter cache key on every access, so
+                        // read it once per body pass instead of once per row.
+                        let visibleSkeets = skeets
+                        let lastSkeetID = visibleSkeets.last?.id
+
                         Color.clear
                             .frame(height: 1)
                             .id("timeline-top-\(feedKey ?? "none")")
 
-                        if skeets.isEmpty {
+                        if visibleSkeets.isEmpty {
                             if isLoadingContent {
                                 loadingState
                             } else {
                                 emptyState
                             }
                         } else {
-                            ForEach(skeets) { skeet in
+                            ForEach(visibleSkeets) { skeet in
                                 VStack(spacing: 0) {
                                     if didRestoreReadMarker,
                                        let lastReadID,
@@ -228,7 +233,7 @@ struct TimelineView: View {
 
                                     SkeetRowView(skeet: skeet)
 
-                                    if skeet.id != skeets.last?.id {
+                                    if skeet.id != lastSkeetID {
                                         Rectangle()
                                             .fill(Theme.chromeSeparator)
                                             .frame(height: 1)

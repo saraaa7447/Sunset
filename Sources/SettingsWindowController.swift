@@ -81,7 +81,9 @@ enum SettingsPane: String, CaseIterable, Identifiable {
         let root = pane
             .environmentObject(store)
             .environmentObject(model)
+            .environment(\.unobservedModel, model)
             .environmentObject(live)
+            .environment(\.unobservedLive, live)
             .environmentObject(systemNotifications)
 
         let controller = NSHostingController(rootView: AnyView(root))

@@ -1,10 +1,10 @@
 import SwiftUI
 
-/// Bluesky activity window for a skeet. The two tabs map to ATProto reskeet
-/// and like records.
+/// Bluesky activity window for a skeet: who reskeeted, liked and quoted it.
 struct SkeetActivityView: View {
     enum Tab: String, CaseIterable, Identifiable {
         case reskeets
+        case quotes
         case likes
 
         var id: String { rawValue }
@@ -12,6 +12,7 @@ struct SkeetActivityView: View {
         var title: String {
             switch self {
             case .reskeets: return "Reskeets"
+            case .quotes: return "Quotes"
             case .likes: return "Likes"
             }
         }
@@ -22,6 +23,7 @@ struct SkeetActivityView: View {
     @EnvironmentObject private var model: AppModel
     @EnvironmentObject private var live: LiveDataController
     @ObservedObject private var reskeetsState: AccountListState
+    @ObservedObject private var quotesState: AccountListState
     @ObservedObject private var likesState: AccountListState
     @State private var tab: Tab = .reskeets
 
@@ -30,13 +32,20 @@ struct SkeetActivityView: View {
         _reskeetsState = ObservedObject(
             wrappedValue: live.accountListState(for: .skeetReskeets(skeetID))
         )
+        _quotesState = ObservedObject(
+            wrappedValue: live.accountListState(for: .skeetQuotes(skeetID))
+        )
         _likesState = ObservedObject(
             wrappedValue: live.accountListState(for: .skeetLikes(skeetID))
         )
     }
 
     private var currentState: AccountListState {
-        tab == .reskeets ? reskeetsState : likesState
+        switch tab {
+        case .reskeets: return reskeetsState
+        case .quotes: return quotesState
+        case .likes: return likesState
+        }
     }
 
     var body: some View {

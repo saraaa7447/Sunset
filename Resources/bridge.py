@@ -24,6 +24,7 @@ import json
 import os
 import re
 import sys
+import threading
 import time
 import traceback
 from datetime import datetime, timezone
@@ -93,8 +94,6 @@ FOLLOWER_SNAPSHOT_PAGE_SIZE = 100
 FOLLOWER_SNAPSHOT_MAX_IDS = 2_000
 FOLLOWER_SNAPSHOT_MAX_PAGES = 20
 FOLLOWER_SNAPSHOT_DEADLINE_MS = 7_000
-UNSUPPORTED_POLLS = "Bluesky skeets don’t support polls, so this poll could not be skeeted."
-UNSUPPORTED_EDIT = "Bluesky skeets can’t be edited after they’re published."
 UNSUPPORTED_DM_MEDIA = "Bluesky direct messages don’t support photo or video attachments."
 UNSUPPORTED_LIKES_TAB = "Bluesky only exposes your own liked skeets. You can’t view another account’s likes here."
 
@@ -108,7 +107,7 @@ METHOD_TIMEOUTS: dict[str, float] = {
     "oauth_restore": 60.0,
     "oauth_clear": 30.0,
     "login_with_token": 45.0,
-    "create_skeet": 60.0,
+    "create_skeet": 900.0,
     "dm_conversations": 45.0,
     "dm_history": 45.0,
     "send_dm": 45.0,
@@ -128,12 +127,69 @@ METHOD_TIMEOUTS: dict[str, float] = {
 }
 
 
+# Requests that must not overlap: they mutate server or local state where
+# order matters (like then unlike, follow then unfollow, mark-read). They
+# run one at a time in arrival order. Everything else runs concurrently.
+ORDERED_METHODS = frozenset({
+    "like", "unlike", "reskeet", "unreskeet", "bookmark", "unbookmark",
+    "follow", "unfollow", "block", "unblock_user", "mute_user", "unmute_user",
+    "delete_skeet", "set_pinned_post",
+    "list_create", "list_delete", "list_add_member", "list_remove_member",
+    "send_dm", "delete_dm", "dm_reaction",
+    "mark_notifications_read", "mark_dm_read", "mark_all_dm_read",
+})
+# Requests that replace or tear down the signed-in session.
+SESSION_METHODS = frozenset({
+    "oauth_login", "oauth_restore", "oauth_clear",
+    "login_with_token", "set_cookies", "load_cookies",
+})
+# Upper bound on requests running at once, so a burst of prefetches doesn't
+# trip the service's rate limits.
+MAX_CONCURRENT_REQUESTS = 8
+
+
+BRIDGE_LOG = Path.home() / "Library" / "Logs" / "Sunset" / "bridge.log"
+# Past this size the log moves to bridge.log.1 (replacing the previous one),
+# so the two files together stay around 4 MB.
+BRIDGE_LOG_MAX_BYTES = 2 * 1024 * 1024
+
+
 def log_event(name: str, detail: str = "") -> None:
-    """Write a short diagnostic line to stderr. Never log credentials."""
-    if not _VERBOSE:
-        return
+    """Write a short diagnostic line to stderr and the bridge log. Never log credentials."""
     suffix = f" {detail}" if detail else ""
-    print(f"[SunsetBridge] {name}{suffix}", file=sys.stderr, flush=True)
+    line = f"[SunsetBridge] {name}{suffix}"
+    print(line, file=sys.stderr, flush=True)
+    try:
+        BRIDGE_LOG.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            if BRIDGE_LOG.stat().st_size > BRIDGE_LOG_MAX_BYTES:
+                BRIDGE_LOG.replace(BRIDGE_LOG.with_name(BRIDGE_LOG.name + ".1"))
+        except FileNotFoundError:
+            pass
+        with BRIDGE_LOG.open("a", encoding="utf-8") as handle:
+            handle.write(f"[{datetime.now(timezone.utc).isoformat()}] {line}\n")
+    except OSError:
+        pass
+
+
+_STDOUT_LOCK = threading.Lock()
+
+
+def write_message(message: dict[str, Any]) -> None:
+    """Write one protocol line to stdout.
+
+    Requests run concurrently, so every protocol write goes through here as a
+    single locked write: responses and events never interleave mid-line.
+    """
+    line = json.dumps(message, ensure_ascii=False, separators=(",", ":")) + "\n"
+    with _STDOUT_LOCK:
+        sys.stdout.write(line)
+        sys.stdout.flush()
+
+
+def emit_event(name: str, **payload: Any) -> None:
+    """Write an unsolicited JSON event to stdout (bridge protocol channel)."""
+    write_message({"event": name, **payload})
 
 
 def now_ms() -> int:
@@ -220,15 +276,12 @@ def blocked_thread_skeet(thread: Any) -> dict[str, Any] | None:
         "reply_count": 0,
         "reskeet_count": 0,
         "like_count": 0,
-        "favorite_count": 0,
         "quote_count": 0,
         "bookmark_count": 0,
         "is_liked": False,
         "is_reskeeted": False,
         "is_bookmarked": False,
         "media": [],
-        "media_urls": [],
-        "poll": None,
         "quoted_skeet": None,
         "reply_context": None,
         "reply_to_id": None,
@@ -236,8 +289,6 @@ def blocked_thread_skeet(thread: Any) -> dict[str, Any] | None:
         "is_reskeet": False,
         "reskeeted_by": None,
         "is_sensitive": False,
-        "editable_until_ms": None,
-        "is_edit_eligible": False,
         "is_blocked": True,
         "like_uri": None,
         "reskeet_uri": None,
@@ -367,8 +418,6 @@ def friendly_error(error: BaseException) -> str:
         return "Your session has expired. Sign in again."
     if "network" in lowered or name == "NetworkError":
         return "Couldn’t reach Bluesky. Check your internet connection and try again."
-    if "poll" in lowered:
-        return UNSUPPORTED_POLLS
     if "direct message" in lowered and "attach" in lowered:
         return UNSUPPORTED_DM_MEDIA
     if "text is too long" in lowered or "max_length" in lowered:
@@ -391,13 +440,48 @@ def convo_id_from(response: Any) -> str:
     return str(field(convo, "id", "") or "")
 
 
+class SessionInvalidError(RuntimeError):
+    """The stored session can't be used and the user has to sign in again."""
+
+
+# XRPC error names that mean the credentials themselves are no longer valid.
+AUTH_INVALID_XRPC_ERRORS = {"expiredtoken", "invalidtoken", "authenticationrequired", "authmissing"}
+# OAuth SDK errors raised when there is no usable session. The SDK deletes the
+# stored session itself before raising these.
+AUTH_INVALID_OAUTH_ERRORS = {"tokenrefresherror", "tokenrevokederror", "tokeninvaliderror", "authmethodunsatisfiableerror"}
+
+
+def is_auth_invalid(error: BaseException) -> bool:
+    """Whether the session was rejected, as opposed to a transient failure.
+
+    Network errors, timeouts and rate limits must not count: the Swift side
+    deletes the saved session when this is true.
+    """
+    if isinstance(error, SessionInvalidError):
+        return True
+    name = type(error).__name__.lower()
+    if name in AUTH_INVALID_OAUTH_ERRORS:
+        return True
+    response = getattr(error, "response", None)
+    if response is None:
+        return False
+    if name == "unauthorizederror" and getattr(response, "status_code", None) == 401:
+        return True
+    xrpc_error = str(field(getattr(response, "content", None), "error", "") or "").lower()
+    return xrpc_error in AUTH_INVALID_XRPC_ERRORS
+
+
 def error_code(error: BaseException) -> str | None:
     """Classify errors that need a distinct reaction from the Swift side.
 
-    Only deletion-like outcomes get a code. Rate limits, timeouts, network and
-    auth failures, and unsupported features stay ordinary errors, even when
-    their text mentions "available" or "not found".
+    `auth_invalid` means the saved session is dead. Otherwise only
+    deletion-like outcomes get a code. Rate limits, timeouts, network
+    failures, and unsupported features stay ordinary errors, even when their
+    text mentions "available" or "not found".
     """
+    if is_auth_invalid(error):
+        return "auth_invalid"
+
     name = type(error).__name__.lower()
     text = safe_error_text(error).lower()
     sdk_error = str(field(error, "error", "") or "").lower()
@@ -737,7 +821,7 @@ def session_string_from(value: Any) -> str | None:
     if isinstance(value, str):
         return value.strip() or None
     if isinstance(value, dict):
-        for key in ("session", "session_string", "auth_token", "ct0"):
+        for key in ("session", "session_string"):
             candidate = value.get(key)
             if isinstance(candidate, str) and candidate.strip():
                 return candidate.strip()
@@ -1240,6 +1324,46 @@ def serialize_media_item(item: dict[str, Any], author_did: str = "") -> dict[str
     }
 
 
+def blob_cid(blob: Any) -> str:
+    """CID string of an uploaded blob (a BlobRef model or its JSON form)."""
+    ref = field(blob, "ref", None)
+    link = field(ref, "link", None) or to_dict(ref).get("$link") or to_dict(ref).get("link")
+    return str(link or "")
+
+
+def created_media(uploaded: list[dict[str, Any]], author_did: str) -> list[dict[str, Any]]:
+    """Media for a just-posted skeet, from its uploaded blobs, using the same
+    CDN URLs the AppView returns."""
+    if not author_did:
+        return []
+    media: list[dict[str, Any]] = []
+    videos = [item for item in uploaded if item.get("kind") == "video"]
+    images = [item for item in uploaded if item.get("kind") == "image"]
+    for item in (videos[:1] if videos else images[:4]):
+        cid = blob_cid(item.get("blob"))
+        if not cid:
+            continue
+        aspect = to_dict(item.get("aspect_ratio"))
+        if item.get("kind") == "video":
+            base = f"https://video.bsky.app/watch/{author_did}/{cid}"
+            entry = {
+                "kind": "gif" if item.get("presentation") == "gif" else "video",
+                "cid": cid,
+                "thumbnail_url": f"{base}/thumbnail.jpg",
+                "playback_url": f"{base}/playlist.m3u8",
+            }
+        else:
+            entry = {
+                "kind": "photo",
+                "cid": cid,
+                "thumbnail_url": f"https://cdn.bsky.app/img/feed_thumbnail/plain/{author_did}/{cid}",
+            }
+        entry["alt"] = item.get("alt") or None
+        entry["aspect_ratio"] = aspect or None
+        media.append(serialize_media_item(entry, author_did))
+    return media
+
+
 def media_from_embed(embed: Any, author_did: str = "") -> list[dict[str, Any]]:
     data = to_dict(embed)
     if not data:
@@ -1501,29 +1625,21 @@ def serialize_skeet(
         "reply_disabled": as_bool(viewer.get("reply_disabled")),
         "reskeet_count": as_int(data.get("repost_count")),
         "like_count": as_int(data.get("like_count")),
-        "favorite_count": as_int(data.get("like_count")),
         "quote_count": as_int(data.get("quote_count")),
         "bookmark_count": as_int(data.get("bookmark_count")),
         "is_liked": bool(like_uri),
         "is_reskeeted": bool(reskeet_uri),
         "is_bookmarked": bool(viewer.get("bookmarked")) or uri in bookmarked,
         "media": media_from_embed(embed, str(author_data.get("did") or "")),
-        "media_urls": [
-            item["thumbnail_url"] or item["playback_url"]
-            for item in media_from_embed(embed, str(author_data.get("did") or ""))
-            if item.get("thumbnail_url") or item.get("playback_url")
-        ],
-        "poll": None,
         "quoted_skeet": serialize_quoted(embed, viewer_did),
         "reply_context": None,
         "reply_to_id": str(reply_parent.get("uri") or "") or None,
+        "reply_root_id": str(to_dict(reply.get("root")).get("uri") or "") or None,
         "lang": str(languages[0]) if languages else None,
         "is_reskeet": bool(reason_data),
         "reskeeted_by": reskeeted_by,
         "is_sensitive": is_sensitive(data),
         "is_blocked": bool(data.get("blocked")),
-        "editable_until_ms": None,
-        "is_edit_eligible": False,
         "like_uri": like_uri if isinstance(like_uri, str) else None,
         "reskeet_uri": reskeet_uri if isinstance(reskeet_uri, str) else None,
     }
@@ -1544,14 +1660,22 @@ def skeet_has_search_media(skeet: dict[str, Any]) -> bool:
     return False
 
 
-def feed_items(response: Any) -> list[tuple[Any, Any]]:
-    items: list[tuple[Any, Any]] = []
+def feed_items(response: Any) -> list[tuple[Any, Any, Any]]:
+    """(post, reason, reply parent) for each feed entry.
+
+    Timeline-style responses include each reply's parent post. Keeping it
+    saves a getPosts round trip per page in attach_reply_contexts.
+    """
+    items: list[tuple[Any, Any, Any]] = []
     for item in list(field(response, "feed", []) or []) + list(field(response, "posts", []) or []):
         data = to_dict(item)
         if data.get("post"):
-            items.append((data["post"], data.get("reason")))
+            parent = to_dict(to_dict(data.get("reply")).get("parent"))
+            # Not-found and blocked parents have no author or record.
+            usable = parent if parent.get("uri") and parent.get("author") and parent.get("record") else None
+            items.append((data["post"], data.get("reason"), usable))
         elif data.get("uri"):
-            items.append((item, None))
+            items.append((item, None, None))
     return items
 
 
@@ -1562,10 +1686,12 @@ def serialize_feed(
     skeet_filter: Callable[[dict[str, Any]], bool] | None = None,
 ) -> dict[str, Any]:
     skeets: list[dict[str, Any]] = []
-    for skeet, reason in feed_items(response):
+    for skeet, reason, parent in feed_items(response):
         skeet = serialize_skeet(skeet, viewer_did, bookmarked_uris, reason)
         if skeet_filter and not skeet_filter(skeet):
             continue
+        if parent is not None and skeet.get("reply_to_id") == parent.get("uri"):
+            skeet["reply_context"] = embedded_skeet(parent, viewer_did)
         skeets.append(skeet)
     return {"skeets": skeets, "next_cursor": result_cursor(response)}
 
@@ -1577,8 +1703,6 @@ def serialize_list(item: Any) -> dict[str, Any]:
         "name": str(data.get("name") or ""),
         "description": str(data.get("description") or ""),
         "member_count": as_int(data.get("list_item_count")),
-        "subscriber_count": as_int(data.get("list_item_count")),
-        "is_private": False,
         "uri": str(data.get("uri") or ""),
         "cid": str(data.get("cid") or ""),
         "purpose": str(data.get("purpose") or ""),
@@ -2425,12 +2549,18 @@ class Bridge:
         self.oauth_client: Any = None
         self.oauth_session: Any = None
         self.auth_mode: str = "app_password"
+        # Requests run concurrently (see serve()). Session setup and client
+        # re-creation take client_lock so concurrent requests after a reset
+        # trigger one re-login, not one each. Mutations take write_lock so
+        # quick toggles (like, then unlike) reach the server in order.
+        self.client_lock = asyncio.Lock()
+        self.write_lock = asyncio.Lock()
+        self.read_slots = asyncio.Semaphore(MAX_CONCURRENT_REQUESTS)
 
     @staticmethod
     def _emit_event(name: str, **payload: Any) -> None:
         """Send an unsolicited line to Swift, outside the request/response flow."""
-        message = {"event": name, **payload}
-        print(json.dumps(message, ensure_ascii=False, separators=(",", ":")), flush=True)
+        emit_event(name, **payload)
 
     def _oauth_session_store(self) -> KeychainJSONStore:
         ensure_session_dir()
@@ -2535,12 +2665,12 @@ class Bridge:
         info = oauth_account_info()
         did = str(params.get("did") or (info["did"] if info else "")).strip()
         if not did:
-            raise RuntimeError("No browser sign-in session is saved.")
+            raise SessionInvalidError("No browser sign-in session is saved.")
 
         # The single oauth-account.json marker is only for launch restore. A
         # saved-account switch passes an explicit DID and must not depend on it.
         if not params.get("did") and info and info["scope_version"] < OAUTH_SCOPE_VERSION:
-            raise RuntimeError("Browser sign-in needs updated permissions. Sign in again in the browser.")
+            raise SessionInvalidError("Browser sign-in needs updated permissions. Sign in again in the browser.")
 
         # Sessions created before we requested write/chat transition scopes only
         # have "atproto" and cannot post. Force a one-time re-authorization.
@@ -2550,7 +2680,7 @@ class Bridge:
             if isinstance(token_set, dict):
                 scope = str(token_set.get("scope") or "")
                 if scope and "transition:generic" not in scope.split():
-                    raise RuntimeError(
+                    raise SessionInvalidError(
                         "Browser sign-in needs updated permissions. Sign in again in the browser."
                     )
 
@@ -2624,6 +2754,14 @@ class Bridge:
     async def ensure_client(self) -> AsyncClient:
         if self.client is not None:
             return self.client
+        async with self.client_lock:
+            # Another request may have re-created it while this one waited.
+            if self.client is not None:
+                return self.client
+            return await self._create_client()
+
+    async def _create_client(self) -> AsyncClient:
+        """Rebuild the XRPC client from the saved session. Hold client_lock."""
         if self.auth_mode == "oauth" and self.oauth_session is not None:
             # A failed request may have reset the XRPC client; the OAuth
             # session itself is still valid and can be reattached.
@@ -2634,8 +2772,10 @@ class Bridge:
             old = read_json_file(SESSION_FILE) or read_json_file(LEGACY_SESSION_FILE)
             self.session_string = session_string_from(old)
         if not self.session_string:
-            raise RuntimeError("No Sunset session is configured. Sign in with your handle and app password first.")
-        await self.set_cookies({"session": self.session_string})
+            raise SessionInvalidError("No Sunset session is configured. Sign in with your handle and app password first.")
+        await self.set_cookies(
+            {"session": self.session_string, "chat_service": self.chat_service_override}
+        )
         assert self.client is not None
         return self.client
 
@@ -2727,10 +2867,8 @@ class Bridge:
             if uri and uri not in unique:
                 unique.append(uri)
         found: dict[str, Any] = {}
-        for start in range(0, len(unique), 25):
-            chunk = unique[start : start + 25]
-            if not chunk:
-                continue
+
+        async def fetch_chunk(chunk: list[str]) -> None:
             try:
                 response = await client.get_posts(chunk)
                 for skeet in field(response, "posts", []) or []:
@@ -2739,20 +2877,35 @@ class Bridge:
                         found[str(uri_value)] = skeet
             except Exception as exc:
                 log_event("fetch_skeets", safe_error_text(exc))
+
+        # getPosts takes 25 URIs; fetch the chunks in parallel.
+        chunks = [unique[start : start + 25] for start in range(0, len(unique), 25)]
+        await asyncio.gather(*(fetch_chunk(chunk) for chunk in chunks))
         return found
 
     async def attach_reply_contexts(
         self,
         skeets: list[dict[str, Any]],
         viewer: str | None,
+        known: dict[str, Any] | None = None,
     ) -> list[dict[str, Any]]:
-        """Embed each reply's parent so feeds can draw a connected thread."""
-        replies = [skeet for skeet in skeets if skeet.get("reply_to_id")]
+        """Embed each reply's parent so feeds can draw a connected thread.
+
+        Parents already attached (feed responses include them) or present in
+        ``known`` (post views by URI) are not fetched again.
+        """
+        replies = [
+            skeet for skeet in skeets
+            if skeet.get("reply_to_id") and not skeet.get("reply_context")
+        ]
         if not replies:
             return skeets
-        parents = await self.fetch_skeets(
-            [str(skeet["reply_to_id"]) for skeet in replies]
-        )
+        known = known or {}
+        missing = [
+            str(skeet["reply_to_id"]) for skeet in replies
+            if str(skeet["reply_to_id"]) not in known
+        ]
+        parents = {**known, **(await self.fetch_skeets(missing) if missing else {})}
         for skeet in replies:
             skeet["reply_context"] = embedded_skeet(
                 parents.get(skeet["reply_to_id"]), viewer
@@ -2760,23 +2913,25 @@ class Bridge:
         return skeets
 
     async def reset_client(self) -> None:
+        """Drop the XRPC client after a transport failure or timeout.
+
+        The next request rebuilds it from the saved session. Requests already
+        running keep their own reference and finish normally.
+        """
         self.client = None
         self.chat_client = None
         self.service = None
-        self.chat_service_override = None
 
     async def login_with_token(self, params: dict[str, Any]) -> dict[str, Any]:
         handle = (
             params.get("handle")
             or params.get("login")
             or params.get("identifier")
-            or params.get("auth_token")
             or params.get("username")
         )
         password = (
             params.get("password")
             or params.get("app_password")
-            or params.get("ct0")
             or params.get("token")
         )
         handle = str(handle or "").strip().lstrip("@")
@@ -3893,7 +4048,13 @@ class Bridge:
             serialize_skeet(reply_post, viewer, bookmarks)
             for reply_post in page_posts
         ]
-        await self.attach_reply_contexts(page, viewer)
+        # Each reply's parent is the main post or another reply in this thread.
+        thread_posts = {
+            str(post["uri"]): post
+            for post in [main_skeet, *reply_posts]
+            if post and post.get("uri")
+        }
+        await self.attach_reply_contexts(page, viewer, known=thread_posts)
         next_offset = offset + REPLY_PAGE_SIZE
 
         # Action state for every reply in the thread, not just the current
@@ -3999,7 +4160,8 @@ class Bridge:
                     post_uris.append(str(parent_uri))
         skeets = await self.fetch_skeets(post_uris)
         for skeet in skeets.values():
-            author = to_dict(skeet.get("author"))
+            # fetch_skeets returns PostView models, not dicts.
+            author = to_dict(field(skeet, "author", None))
             author_did = str(author.get("did") or author.get("id") or "")
             if author_did and author_did not in related:
                 related[author_did] = author
@@ -4585,14 +4747,17 @@ class Bridge:
             "did": target_did,
         }
 
-    def _validate_media(self, media: Any, poll: Any = None) -> list[dict[str, Any]]:
-        if poll:
-            raise RuntimeError(UNSUPPORTED_POLLS)
+    def _validate_media(self, media: Any) -> list[dict[str, Any]]:
         if not media:
             return []
         if isinstance(media, dict):
             media = [media]
         items = [to_dict(item) for item in list(media) if item]
+        for item in items:
+            # The app could not prepare this attachment (e.g. a GIF that did
+            # not convert); say why rather than "could not be read".
+            if item.get("error"):
+                raise RuntimeError(str(item["error"]))
         if len(items) > 4:
             raise RuntimeError("Bluesky allows up to four photos per skeet.")
         videos = [
@@ -4603,6 +4768,179 @@ class Bridge:
         if videos and len(items) > 1:
             raise RuntimeError("Bluesky allows one video per skeet, and videos can’t be mixed with photos.")
         return items
+
+    async def _upload_video_via_service(self, binary: bytes, mime_type: str, name: str) -> Any:
+        """Upload a video through Bluesky's video service and return its blob ref.
+
+        Follows the recommended flow from Bluesky docs:
+        service auth (aud=PDS, lxm=com.atproto.repo.uploadBlob) -> uploadVideo to
+        video.bsky.app -> poll getJobStatus until a blob ref is available -> use blob
+        in the post's app.bsky.embed.video.
+        """
+        client = await self.ensure_client()
+        did = await self.my_did()
+        if not did:
+            raise RuntimeError("No active Bluesky session for video upload.")
+
+        pds_host = urlparse(str(getattr(client, "_base_url", "") or "https://bsky.social")).hostname or "bsky.social"
+        auth = await client.com.atproto.server.get_service_auth(
+            models.ComAtprotoServerGetServiceAuth.Params(
+                aud=f"did:web:{pds_host}",
+                lxm="com.atproto.repo.uploadBlob",
+                exp=int(time.time()) + 30 * 60,
+            )
+        )
+        token = str(field(auth, "token") or "")
+        if not token:
+            raise RuntimeError("Bluesky did not authorize the video upload.")
+
+        import httpx
+
+        headers = {
+            "Authorization": f"Bearer {token}",
+            "Content-Type": mime_type or "video/mp4",
+            "Content-Length": str(len(binary)),
+        }
+        params = {"did": did, "name": name or "video.mp4"}
+        timeout = httpx.Timeout(900.0, connect=30.0)
+
+        total = len(binary) or 1
+        sent = {"n": 0}
+        log_event("video upload start", f"pds={pds_host} bytes={len(binary)} name={name or 'video.mp4'}")
+        started = time.monotonic()
+
+        async def upload_body() -> Any:
+            chunk_size = 256 * 1024
+            for i in range(0, len(binary), chunk_size):
+                chunk = binary[i : i + chunk_size]
+                sent["n"] += len(chunk)
+                if i == 0 or sent["n"] == total or sent["n"] // (2 * 1024 * 1024) != (sent["n"] - len(chunk)) // (2 * 1024 * 1024):
+                    emit_event(
+                        "video_upload_progress",
+                        stage="uploading",
+                        progress=min(100, int(sent["n"] * 100 / total)),
+                        sent_bytes=sent["n"],
+                        total_bytes=total,
+                    )
+                    log_event("video upload bytes", f"{sent['n']}/{total} {int((time.monotonic() - started) * 1000)}ms")
+                yield chunk
+
+        async with httpx.AsyncClient(timeout=timeout) as http:
+            emit_event("video_upload_progress", stage="uploading", progress=0, sent_bytes=0, total_bytes=total)
+            upload = await http.post(
+                "https://video.bsky.app/xrpc/app.bsky.video.uploadVideo",
+                params=params,
+                content=upload_body(),
+                headers=headers,
+            )
+            log_event("video upload response", f"status={upload.status_code} {int((time.monotonic() - started) * 1000)}ms")
+            if upload.status_code >= 400:
+                detail = ""
+                payload: dict[str, Any] = {}
+                try:
+                    payload = upload.json()
+                    detail = str(payload.get("message") or payload.get("error") or "")
+                except Exception:
+                    detail = upload.text[:200]
+                # already_exists / "video already processed" may still include a usable
+                # jobId or blob (per Bluesky docs). Prefer the blob/job over failing.
+                job = payload.get("jobStatus") if isinstance(payload, dict) else None
+                if not isinstance(job, dict) and isinstance(payload, dict):
+                    job = payload
+                if isinstance(job, dict):
+                    blob = job.get("blob")
+                    if blob:
+                        if isinstance(blob, dict):
+                            from atproto_client.models.blob_ref import BlobRef
+
+                            return BlobRef.model_validate(blob)
+                        return blob
+                    existing_job_id = str(job.get("jobId") or job.get("job_id") or "")
+                    if existing_job_id:
+                        job_id = existing_job_id
+                        log_event("video upload already exists", f"job={job_id} status={upload.status_code} detail={detail}")
+                        # Fall through to polling below.
+                        job = {"jobId": job_id, "state": str(job.get("state") or "JOB_STATE_CREATED")}
+                    else:
+                        raise RuntimeError(
+                            f"Bluesky video upload failed ({upload.status_code}){': ' + detail if detail else '.'}"
+                        )
+                else:
+                    raise RuntimeError(
+                        f"Bluesky video upload failed ({upload.status_code}){': ' + detail if detail else '.'}"
+                    )
+            else:
+                job = upload.json().get("jobStatus") or upload.json()
+            job_id = str(job.get("jobId") or job.get("job_id") or "")
+            blob = job.get("blob")
+            if blob:
+                if isinstance(blob, dict):
+                    from atproto_client.models.blob_ref import BlobRef
+
+                    return BlobRef.model_validate(blob)
+                return blob
+            if not job_id:
+                raise RuntimeError("Bluesky did not return a video processing job.")
+            log_event("video job", f"id={job_id} state={job.get('state') or 'unknown'}")
+            emit_event(
+                "video_upload_progress",
+                stage="processing",
+                progress=0,
+                state=str(job.get("state") or "JOB_STATE_CREATED"),
+            )
+
+            # Poll for processing completion. getJobStatus may report errors but still
+            # return a blob for already-processed videos, so always prefer blob.
+            for poll in range(180):  # up to ~6 minutes
+                status = await http.get(
+                    "https://video.bsky.app/xrpc/app.bsky.video.getJobStatus",
+                    params={"jobId": job_id},
+                )
+                if poll % 5 == 0:
+                    log_event("video job poll", f"poll={poll} status={status.status_code}")
+                if status.status_code >= 400:
+                    detail = ""
+                    payload: dict[str, Any] = {}
+                    try:
+                        payload = status.json()
+                        detail = str(payload.get("message") or payload.get("error") or "")
+                    except Exception:
+                        detail = status.text[:200]
+                    job = payload.get("jobStatus") if isinstance(payload, dict) else None
+                    if isinstance(job, dict) and job.get("blob"):
+                        blob = job["blob"]
+                        if isinstance(blob, dict):
+                            from atproto_client.models.blob_ref import BlobRef
+
+                            return BlobRef.model_validate(blob)
+                        return blob
+                    raise RuntimeError(
+                        f"Bluesky video processing status failed ({status.status_code}){': ' + detail if detail else '.'}"
+                    )
+                payload = status.json().get("jobStatus") or status.json()
+                state = str(payload.get("state") or "")
+                blob = payload.get("blob")
+                if blob:
+                    log_event("video job complete", f"state={state}")
+                    if isinstance(blob, dict):
+                        from atproto_client.models.blob_ref import BlobRef
+
+                        return BlobRef.model_validate(blob)
+                    return blob
+                progress = payload.get("progress")
+                log_event("video job status", f"state={state} progress={progress}")
+                emit_event(
+                    "video_upload_progress",
+                    stage="processing",
+                    progress=int(progress) if isinstance(progress, (int, float)) else None,
+                    state=state,
+                )
+                if state == "JOB_STATE_FAILED":
+                    err = str(payload.get("error") or payload.get("message") or "Video processing failed.")
+                    raise RuntimeError(err)
+                await asyncio.sleep(2)
+
+        raise RuntimeError("Bluesky video processing timed out.")
 
     async def _upload_media(self, items: list[dict[str, Any]]) -> list[dict[str, Any]]:
         client = await self.ensure_client()
@@ -4626,8 +4964,29 @@ class Bridge:
                 raise RuntimeError("A skeet attachment could not be read.")
 
             kind = str(item.get("kind") or item.get("media_kind") or "image").lower()
-            blob_response = await client.upload_blob(binary)
-            blob = field(blob_response, "blob", None)
+            is_video = kind in {"video", "gif"}
+            if is_video:
+                # Use Bluesky's video service for videos, and for GIFs, which the
+                # app sends as an MP4 (supports large files and server-side
+                # processing). Fall back to repo upload_blob if the video
+                # service is unavailable.
+                name = str(item.get("filename") or item.get("name") or Path(path_text).name or "video.mp4")
+                mime_type = str(item.get("mime_type") or item.get("mimeType") or "video/mp4")
+                try:
+                    blob = await self._upload_video_via_service(binary, mime_type, name)
+                except Exception as exc:
+                    import httpx
+
+                    # Only fall back to the older repo-upload path when the video
+                    # service itself is unreachable. Don't hide upload/processing errors.
+                    if not isinstance(exc, (httpx.ConnectError, httpx.ConnectTimeout)):
+                        raise
+                    log_event("video service unreachable; trying repo blob", safe_error_text(exc))
+                    blob_response = await client.upload_blob(binary)
+                    blob = field(blob_response, "blob", None)
+            else:
+                blob_response = await client.upload_blob(binary)
+                blob = field(blob_response, "blob", None)
             if not blob:
                 raise RuntimeError("Bluesky did not accept an attachment.")
             ratio = item.get("aspect_ratio") or {}
@@ -4638,7 +4997,9 @@ class Bridge:
                 aspect = models.AppBskyEmbedDefs.AspectRatio(width=width, height=height)
             uploaded.append(
                 {
-                    "kind": "video" if kind in {"video", "gif"} else "image",
+                    "kind": "video" if is_video else "image",
+                    # Bluesky plays these looped and silent, like a GIF.
+                    "presentation": "gif" if kind == "gif" else None,
                     "blob": blob,
                     "alt": str(item.get("alt_text") or item.get("alt") or ""),
                     "aspect_ratio": aspect,
@@ -4677,8 +5038,9 @@ class Bridge:
             video = videos[0]
             return models.AppBskyEmbedVideo.Main(
                 video=video["blob"],
-                alt=video["alt"],
+                alt=video["alt"] or None,
                 aspect_ratio=video["aspect_ratio"],
+                presentation=video.get("presentation"),
             )
         if images:
             return models.AppBskyEmbedImages.Main(
@@ -4696,7 +5058,7 @@ class Bridge:
     async def create_skeet(self, params: dict[str, Any]) -> dict[str, Any]:
         client = await self.ensure_client()
         text = str(params.get("text") or "").strip()
-        media = self._validate_media(params.get("media"), params.get("poll"))
+        media = self._validate_media(params.get("media"))
         if not text and not media:
             raise RuntimeError("Write something before skeeting.")
 
@@ -4738,40 +5100,49 @@ class Bridge:
         cid = str(field(response, "cid") or "")
         skeeted = None
         if uri:
-            fetched = await self.fetch_skeets([uri])
-            skeeted = fetched.get(uri)
-        skeet = serialize_skeet(skeeted, await self.viewer_did(), self.bookmarked_uris()) if skeeted else {
-            "id": uri,
-            "status_id": status_id(uri, cid or None),
-            "text": text,
-            "created_at": iso_string(now_ms()),
-            "author": await self.my_profile(),
-            "reply_count": 0,
-            "reskeet_count": 0,
-            "like_count": 0,
-            "favorite_count": 0,
-            "quote_count": 0,
-            "bookmark_count": 0,
-            "is_liked": False,
-            "is_reskeeted": False,
-            "is_bookmarked": False,
-            "media": [],
-            "media_urls": [],
-            "poll": None,
-            "quoted_skeet": None,
-            "quoted_skeet": None,
-            "reply_to_id": None,
-            "is_reskeet": False,
-            "reskeeted_by": None,
-            "is_sensitive": False,
-            "lang": None,
-            "editable_until_ms": None,
-            "is_edit_eligible": False,
-        }
+            # The AppView usually indexes a new post within a second or two.
+            # Without the indexed view the timeline got a stand-in with no
+            # images, so give it a few short tries first.
+            for delay in (0.0, 0.4, 0.8, 1.2):
+                if delay:
+                    await asyncio.sleep(delay)
+                fetched = await self.fetch_skeets([uri])
+                skeeted = fetched.get(uri)
+                if skeeted is not None:
+                    break
+        if skeeted is not None:
+            skeet = serialize_skeet(skeeted, await self.viewer_did(), self.bookmarked_uris())
+        else:
+            author = await self.my_profile()
+            author_did = str(author.get("id") or author.get("did") or "")
+            reply_parent = to_dict(field(reply_ref, "parent", None)) if reply_ref else {}
+            reply_root = to_dict(field(reply_ref, "root", None)) if reply_ref else {}
+            skeet = {
+                "id": uri,
+                "status_id": status_id(uri, cid or None),
+                "text": text,
+                "created_at": iso_string(now_ms()),
+                "author": author,
+                "reply_count": 0,
+                "reskeet_count": 0,
+                "like_count": 0,
+                "quote_count": 0,
+                "bookmark_count": 0,
+                "is_liked": False,
+                "is_reskeeted": False,
+                "is_bookmarked": False,
+                # Built from the uploaded blobs, so the stand-in still shows
+                # the attachments. The CDN serves them once the post exists.
+                "media": created_media(uploaded, author_did),
+                "quoted_skeet": None,
+                "reply_to_id": str(reply_parent.get("uri") or "") or None,
+                "reply_root_id": str(reply_root.get("uri") or "") or None,
+                "is_reskeet": False,
+                "reskeeted_by": None,
+                "is_sensitive": False,
+                "lang": None,
+            }
         return {"skeet": skeet, "id": uri, "status_id": status_id(uri, cid or None)}
-
-    async def edit_skeet(self, params: dict[str, Any]) -> dict[str, Any]:
-        raise RuntimeError(UNSUPPORTED_EDIT)
 
     async def delete_skeet(self, params: dict[str, Any]) -> dict[str, Any]:
         client = await self.ensure_client()
@@ -4780,9 +5151,6 @@ class Bridge:
         uri, _cid, _skeet = await resolve_skeet(client, skeet_id, viewer)
         await client.delete_post(uri)
         return {"ok": True, "id": uri}
-
-    async def vote_poll(self, params: dict[str, Any]) -> dict[str, Any]:
-        raise RuntimeError(UNSUPPORTED_POLLS)
 
     async def _skeet_target(self, params: dict[str, Any]) -> tuple[AsyncClient, str, str | None]:
         client = await self.ensure_client()
@@ -5020,10 +5388,8 @@ METHODS: dict[str, Callable[[Bridge, dict[str, Any]], Awaitable[dict[str, Any]]]
     "unfollow": Bridge.unfollow,
     "block": Bridge.block,
     "create_skeet": Bridge.create_skeet,
-    "edit_skeet": Bridge.edit_skeet,
     "delete_skeet": Bridge.delete_skeet,
     "set_pinned_post": Bridge.set_pinned_post,
-    "vote_poll": Bridge.vote_poll,
     "dm_conversations": Bridge.dm_conversations,
     "dm_history": Bridge.dm_history,
     "send_dm": Bridge.send_dm,
@@ -5045,16 +5411,35 @@ METHODS: dict[str, Callable[[Bridge, dict[str, Any]], Awaitable[dict[str, Any]]]
 }
 
 
+async def run_handler(
+    bridge: Bridge,
+    method: str,
+    handler: Callable[[Bridge, dict[str, Any]], Awaitable[Any]],
+    params: dict[str, Any],
+) -> Any:
+    """Run one request with the concurrency rule for its kind of method."""
+    if method in SESSION_METHODS:
+        async with bridge.client_lock:
+            return await handler(bridge, params)
+    async with bridge.read_slots:
+        if method in ORDERED_METHODS:
+            async with bridge.write_lock:
+                return await handler(bridge, params)
+        return await handler(bridge, params)
+
+
 async def dispatch(bridge: Bridge, request_id: Any, method: str, params: dict[str, Any]) -> dict[str, Any]:
     handler = METHODS.get(method)
     if handler is None:
-        raise RuntimeError(f"Unknown bridge method: {method}")
+        return {"id": request_id, "error": f"Unknown bridge method: {method}"}
 
     timeout = METHOD_TIMEOUTS.get(method, DEFAULT_METHOD_TIMEOUT)
     log_event("request", f"{method} id={request_id}")
     started = time.monotonic()
     try:
-        result = await asyncio.wait_for(handler(bridge, params), timeout=timeout)
+        result = await asyncio.wait_for(
+            run_handler(bridge, method, handler, params), timeout=timeout
+        )
         if result is None:
             result = {"ok": True}
         log_event("response", f"{method} {int((time.monotonic() - started) * 1000)}ms")
@@ -5063,6 +5448,7 @@ async def dispatch(bridge: Bridge, request_id: Any, method: str, params: dict[st
         await bridge.reset_client()
         raise
     except asyncio.TimeoutError:
+        log_event("timeout", f"{method} after {int((time.monotonic() - started) * 1000)}ms limit={timeout}s")
         await bridge.reset_client()
         return {"id": request_id, "error": f"Bluesky didn’t respond in time during {method}. Try again."}
     except BaseException as exc:  # noqa: BLE001 - one bad request must not kill the bridge
@@ -5074,9 +5460,17 @@ async def dispatch(bridge: Bridge, request_id: Any, method: str, params: dict[st
         return {"id": request_id, "error": friendly_error(exc), "error_code": error_code(exc)}
 
 
+async def handle_request(bridge: Bridge, request_id: Any, method: str, params: dict[str, Any]) -> None:
+    write_message(await dispatch(bridge, request_id, method, params))
+
+
 async def serve() -> None:
     bridge = Bridge()
     loop = asyncio.get_running_loop()
+    # Each request runs as its own task so a slow call (a video upload, a big
+    # thread) doesn't hold up timelines, notifications, and DMs behind it.
+    # Keep references so running tasks aren't garbage collected.
+    running: set[asyncio.Task[None]] = set()
 
     # Images travel as base64 in one JSON line, so the 64 KiB StreamReader
     # default is too small for a normal photo.
@@ -5094,10 +5488,10 @@ async def serve() -> None:
         try:
             request = json.loads(text)
         except ValueError as exc:
-            print(json.dumps({"id": None, "error": f"Invalid JSON request: {exc}"}), flush=True)
+            write_message({"id": None, "error": f"Invalid JSON request: {exc}"})
             continue
         if not isinstance(request, dict):
-            print(json.dumps({"id": None, "error": "Expected a JSON object request."}), flush=True)
+            write_message({"id": None, "error": "Expected a JSON object request."})
             continue
 
         request_id = request.get("id")
@@ -5105,8 +5499,9 @@ async def serve() -> None:
         params = request.get("params")
         if not isinstance(params, dict):
             params = {}
-        response = await dispatch(bridge, request_id, method, params)
-        print(json.dumps(response, ensure_ascii=False, separators=(",", ":")), flush=True)
+        task = asyncio.create_task(handle_request(bridge, request_id, method, params))
+        running.add(task)
+        task.add_done_callback(running.discard)
 
 
 if __name__ == "__main__":
