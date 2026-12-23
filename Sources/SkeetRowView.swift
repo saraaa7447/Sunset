@@ -520,9 +520,6 @@ struct SkeetActionRow: View {
                 Button("Quote Skeet") {
                     windows.openCompose(quote: skeet)
                 }
-                Button("View Quotes") {
-                    Task { await live.showSkeetUsers(skeet, kind: .quotes) }
-                }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
 

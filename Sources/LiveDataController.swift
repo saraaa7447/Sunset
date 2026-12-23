@@ -3,28 +3,6 @@ import Foundation
 import SwiftUI
 import UniformTypeIdentifiers
 
-enum SkeetUserListKind: String {
-    case likes
-    case reskeets
-    case quotes
-
-    var bridgeMethod: String {
-        switch self {
-        case .likes: return "skeet_likes"
-        case .reskeets: return "skeet_reskeets"
-        case .quotes: return "skeet_quotes"
-        }
-    }
-
-    var title: String {
-        switch self {
-        case .likes: return "Likes"
-        case .reskeets: return "Reskeets"
-        case .quotes: return "Quotes"
-        }
-    }
-}
-
 struct FeedPagination: Equatable {
     var nextCursor: String?
     var isLoadingMore = false
@@ -3818,28 +3796,6 @@ final class LiveDataController: ObservableObject {
             lastError = error.localizedDescription
             model?.showToast(error.localizedDescription)
         }
-    }
-
-    func showSkeetUsers(_ skeet: Skeet, kind: SkeetUserListKind) async {
-        guard connected else { return }
-        let reference = skeet.statusID.isEmpty ? skeet.id : skeet.statusID
-        let source: AccountListSource
-        switch kind {
-        case .likes: source = .skeetLikes(reference)
-        case .reskeets: source = .skeetReskeets(reference)
-        case .quotes: source = .skeetQuotes(reference)
-        }
-
-        guard let state = await loadAccountList(source) else {
-            model?.showToast("Couldn’t load \(kind.title.lowercased())")
-            return
-        }
-        windows?.openAccountList(
-            title: "\(kind.title) · @\(skeet.author.handle)",
-            source: source,
-            state: state,
-            onRemove: nil
-        )
     }
 
     private static func accountListRequest(

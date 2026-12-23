@@ -1,7 +1,7 @@
 import SwiftUI
 
-/// Reusable window for Bluesky account lists: likes, reskeets, quotes, server
-/// mutes, and server blocks.
+/// Reusable window for Bluesky account lists: server mutes, server blocks and
+/// list members. A skeet's likes, reskeets and quotes live in SkeetActivityView.
 struct AccountListView: View {
     let title: String
     @ObservedObject var state: AccountListState
