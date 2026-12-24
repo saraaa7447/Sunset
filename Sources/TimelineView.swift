@@ -161,6 +161,9 @@ struct TimelineView: View {
         didRestoreScrollPosition = true
         didRestoreReadMarker = true
 
+        // Where the reader was before the jump to the top.
+        let previousID = visibleSkeetTracker.id ?? skeets.first?.id
+
         let appliedFirstID = live.applyPendingHomeSkeets(
             following: feed == .following
         )
@@ -168,6 +171,15 @@ struct TimelineView: View {
         if let firstID {
             visibleSkeetTracker.id = firstID
             saveReadMarker(firstID)
+        }
+
+        if let previousID, previousID != firstID {
+            // The "Last read" divider now marks where the new posts end, so
+            // "Undo refresh" returns to it.
+            if appliedFirstID != nil {
+                lastReadID = previousID
+            }
+            model.offerUndoRefresh(tab: tab, skeetID: previousID)
         }
 
         let topID = "timeline-top-\(feedKey ?? "none")"
@@ -187,6 +199,31 @@ struct TimelineView: View {
             withAnimation(.easeOut(duration: 0.2)) {
                 proxy.scrollTo(scrollAnchorID(for: firstID), anchor: .top)
             }
+        }
+    }
+
+    /// Scrolls back to where the reader was before new skeets were shown.
+    private func undoRefresh(
+        to request: AppModel.UndoRefreshOffer,
+        using proxy: ScrollViewProxy
+    ) {
+        guard case .home = source, isActiveDestination,
+              model.homeTimelineTab == request.tab,
+              skeets.contains(where: { $0.id == request.skeetID }) else { return }
+        readMarkerRestoreTask?.cancel()
+        let anchor = scrollAnchorID(for: request.skeetID)
+        withAnimation(.easeInOut(duration: 0.35)) {
+            proxy.scrollTo(anchor, anchor: .top)
+        }
+        // Lazy rows above the target may resize once rendered; settle again.
+        readMarkerRestoreTask = Task { @MainActor in
+            do {
+                try await Task.sleep(nanoseconds: 400_000_000)
+            } catch {
+                return
+            }
+            guard model.homeTimelineTab == request.tab else { return }
+            proxy.scrollTo(anchor, anchor: .top)
         }
     }
 
@@ -290,6 +327,10 @@ struct TimelineView: View {
                 .onChange(of: model.showNewSkeetsRequestID) { _, _ in
                     guard case .home = source, isActiveDestination else { return }
                     showPendingSkeets(using: proxy)
+                }
+                .onChange(of: model.undoRefreshRequest) { _, request in
+                    guard let request else { return }
+                    undoRefresh(to: request, using: proxy)
                 }
                 .onDisappear {
                     readMarkerSaveTask?.cancel()

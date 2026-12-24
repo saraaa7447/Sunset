@@ -45,6 +45,16 @@ struct DetailPane: View {
         }
     }
 
+    /// "Undo refresh" only makes sense on the feed it was offered for.
+    private var canUndoRefresh: Bool {
+        guard let offer = model.undoRefreshOffer,
+              model.selectedSkeet == nil,
+              model.selectedProfile == nil,
+              model.selectedListName == nil,
+              model.selectedPanel == .home else { return false }
+        return model.homeTimelineTab == offer.tab
+    }
+
     /// The screen currently on top. It lags the model during a push, so the
     /// outgoing screen slides away, a placeholder slides in, then the real screen fades in.
     @State private var renderedDestination: DetailDestination?
@@ -235,7 +245,9 @@ struct DetailPane: View {
                 PullToRefreshOverlay(
                     state: model.pullToRefresh,
                     pendingNewSkeets: pendingHomeNewSkeets,
-                    onShowNewSkeets: { model.requestShowNewSkeets() }
+                    canUndoRefresh: canUndoRefresh,
+                    onShowNewSkeets: { model.requestShowNewSkeets() },
+                    onUndoRefresh: { model.undoRefresh() }
                 )
             }
         }

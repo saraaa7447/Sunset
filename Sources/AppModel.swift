@@ -278,6 +278,20 @@ final class AppModel: ObservableObject {
     var isPullRefreshing: Bool { pullToRefresh.isRefreshing }
     var isPullToRefreshReady: Bool { pullToRefresh.isReady }
     @Published private(set) var showNewSkeetsRequestID: UUID?
+
+    /// Briefly offered after new skeets are shown, so the reader can jump
+    /// back to where they were.
+    struct UndoRefreshOffer: Equatable {
+        let id = UUID()
+        let tab: HomeTimelineTab
+        let skeetID: String
+    }
+
+    static let undoRefreshDuration: Duration = .seconds(5)
+    @Published private(set) var undoRefreshOffer: UndoRefreshOffer?
+    /// Set when the reader taps "Undo refresh"; the timeline scrolls to it.
+    @Published private(set) var undoRefreshRequest: UndoRefreshOffer?
+    private var undoRefreshExpiry: Task<Void, Never>?
     @Published private(set) var canGoForward = false
     private var forwardNavigation: [NavigationSnapshot] = []
 
@@ -414,6 +428,29 @@ final class AppModel: ObservableObject {
 
     func requestShowNewSkeets() {
         showNewSkeetsRequestID = UUID()
+    }
+
+    func offerUndoRefresh(tab: HomeTimelineTab, skeetID: String) {
+        let offer = UndoRefreshOffer(tab: tab, skeetID: skeetID)
+        undoRefreshOffer = offer
+        undoRefreshExpiry?.cancel()
+        undoRefreshExpiry = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: Self.undoRefreshDuration)
+            guard !Task.isCancelled, self?.undoRefreshOffer == offer else { return }
+            self?.dismissUndoRefresh()
+        }
+    }
+
+    func undoRefresh() {
+        guard let offer = undoRefreshOffer else { return }
+        undoRefreshRequest = offer
+        dismissUndoRefresh()
+    }
+
+    func dismissUndoRefresh() {
+        undoRefreshExpiry?.cancel()
+        undoRefreshExpiry = nil
+        undoRefreshOffer = nil
     }
 
     /// Settings like the copied-link domain are app-wide. Windows read the

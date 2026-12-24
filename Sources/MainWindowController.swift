@@ -8,8 +8,8 @@ final class MainWindowController: NSObject, NSWindowDelegate {
     private static let frameDefaultsKey = "Sunset.mainWindowFrame"
     /// Finger travel (in raw trackpad points) needed before releasing refreshes.
     private static let pullRefreshThreshold: CGFloat = 60
-    /// Once ready, the pull may ease back this far before it disarms again.
-    private static let pullRefreshReleaseThreshold: CGFloat = 45
+    /// Pulling back this far from the furthest point disarms a ready pull.
+    private static let pullRefreshUndoDistance: CGFloat = 6
     /// Largest indicator offset; the pull is rubber-banded toward this.
     private static let pullRefreshMaximum: CGFloat = 72
     /// Movement needed before a gesture commits to a direction.
@@ -49,6 +49,8 @@ final class MainWindowController: NSObject, NSWindowDelegate {
     private var pullDirectionX: CGFloat = 0
     private var pullDirectionY: CGFloat = 0
     private var pullDistance: CGFloat = 0
+    /// Furthest the current pull has reached, so a small reversal can undo it.
+    private var pullPeakDistance: CGFloat = 0
 
     init(
         model: AppModel,
@@ -361,6 +363,7 @@ final class MainWindowController: NSObject, NSWindowDelegate {
             }
             pullGesture = .pulling
             pullDistance = pullDirectionY
+            pullPeakDistance = pullDistance
             publishPullProgress()
 
         case .pulling:
@@ -372,14 +375,17 @@ final class MainWindowController: NSObject, NSWindowDelegate {
                 pullDistance = 0
                 return
             }
+            pullPeakDistance = max(pullPeakDistance, pullDistance)
             publishPullProgress()
         }
     }
 
     private func publishPullProgress() {
-        let wasReady = model.isPullToRefreshReady
+        // Ready only while still pulling: a small move back toward the
+        // content undoes it right away, and pulling forward again re-arms it.
+        let reversal = pullPeakDistance - pullDistance
         let ready = pullDistance >= Self.pullRefreshThreshold
-            || (wasReady && pullDistance >= Self.pullRefreshReleaseThreshold)
+            && reversal < Self.pullRefreshUndoDistance
         // Rubber-band the indicator so it slows as it nears the maximum.
         let maximum = Self.pullRefreshMaximum
         let progress = maximum * (1 - 1 / (pullDistance * 0.55 / maximum + 1))
@@ -412,6 +418,7 @@ final class MainWindowController: NSObject, NSWindowDelegate {
         pullDirectionX = 0
         pullDirectionY = 0
         pullDistance = 0
+        pullPeakDistance = 0
     }
 
     /// Every scroll view under the pointer, innermost first. Views that
