@@ -5,6 +5,7 @@ import SwiftUI
 extension NSTouchBarItem.Identifier {
     static let sunsetNewSkeet = NSTouchBarItem.Identifier("app.sunset.touchbar.newSkeet")
     static let sunsetSendSkeet = NSTouchBarItem.Identifier("app.sunset.touchbar.sendSkeet")
+    static let sunsetSaveDraft = NSTouchBarItem.Identifier("app.sunset.touchbar.saveDraft")
     static let sunsetReply = NSTouchBarItem.Identifier("app.sunset.touchbar.reply")
     static let sunsetReskeet = NSTouchBarItem.Identifier("app.sunset.touchbar.reskeet")
     static let sunsetQuote = NSTouchBarItem.Identifier("app.sunset.touchbar.quote")
@@ -23,8 +24,9 @@ extension NSTouchBarItem.Identifier {
 /// these items stay visible next to theirs.
 ///
 /// The items follow the key window:
-/// - always: New Skeet
-/// - a composer: Skeet (send)
+/// - logged out: nothing
+/// - anywhere but a composer: New Skeet
+/// - a composer: Skeet (send), Save as Draft
 /// - a main window on a skeet's detail page: Reply, Reskeet, Quote, Like,
 ///   Follow (the author)
 /// - a main window on an account page: Follow, Message, Mute, Block,
@@ -32,6 +34,7 @@ extension NSTouchBarItem.Identifier {
 @MainActor
 final class TouchBarController: NSObject, NSTouchBarDelegate {
     private enum Context: Equatable {
+        case loggedOut
         case general
         case composer
         case skeetDetail
@@ -44,12 +47,20 @@ final class TouchBarController: NSObject, NSTouchBarDelegate {
     /// The model of the main window that is key, if a main window is key.
     private let keyMainModel: () -> AppModel?
 
+    /// Lets the composer's text view, which builds its own bar, add the
+    /// app's composer buttons to it.
+    private(set) static weak var shared: TouchBarController?
+
     let touchBar = NSTouchBar()
+    /// Items living in composer text views' own bars. A Touch Bar item can
+    /// belong to only one bar, so these are separate from `buttons`.
+    private let composerItems = NSHashTable<NSButtonTouchBarItem>.weakObjects()
     private var context: Context = .general
     private var buttons: [NSTouchBarItem.Identifier: NSButtonTouchBarItem] = [:]
 
     private var windowObservers: [NSObjectProtocol] = []
     private var storeObserver: AnyCancellable?
+    private var authObserver: AnyCancellable?
     /// Follows the key window's model or composer; replaced on key changes.
     private var contextObserver: AnyCancellable?
     private var isRefreshScheduled = false
@@ -66,11 +77,12 @@ final class TouchBarController: NSObject, NSTouchBarDelegate {
         self.keyMainModel = keyMainModel
         super.init()
         touchBar.delegate = self
-        touchBar.defaultItemIdentifiers = identifiers(for: .general)
+        touchBar.defaultItemIdentifiers = []
     }
 
     /// Starts following key-window and state changes.
     func start() {
+        Self.shared = self
         let center = NotificationCenter.default
         for name in [NSWindow.didBecomeKeyNotification, NSWindow.didResignKeyNotification] {
             windowObservers.append(
@@ -92,6 +104,12 @@ final class TouchBarController: NSObject, NSTouchBarDelegate {
         .sink { [weak self] _ in
             self?.scheduleRefresh()
         }
+        // Logging in or out shows or hides every button.
+        authObserver = live.$isAuthenticated
+            .removeDuplicates()
+            .sink { [weak self] _ in
+                self?.scheduleRefresh()
+            }
         observeKeyWindow()
         refresh()
     }
@@ -128,7 +146,7 @@ final class TouchBarController: NSObject, NSTouchBarDelegate {
     }
 
     private var currentContext: Context {
-        guard live.isAuthenticated else { return .general }
+        guard live.isAuthenticated else { return .loggedOut }
         if windows.activeComposeController != nil { return .composer }
         if detailSkeet != nil { return .skeetDetail }
         if profileAccount != nil { return .profile }
@@ -188,10 +206,12 @@ final class TouchBarController: NSObject, NSTouchBarDelegate {
 
     private func identifiers(for context: Context) -> [NSTouchBarItem.Identifier] {
         switch context {
+        case .loggedOut:
+            return []
         case .general:
             return [.sunsetNewSkeet]
         case .composer:
-            return [.sunsetNewSkeet, .fixedSpaceLarge, .sunsetSendSkeet]
+            return [.sunsetSendSkeet, .fixedSpaceSmall, .sunsetSaveDraft]
         case .skeetDetail:
             var items: [NSTouchBarItem.Identifier] = [
                 .sunsetNewSkeet, .fixedSpaceLarge,
@@ -226,8 +246,20 @@ final class TouchBarController: NSObject, NSTouchBarDelegate {
     /// Updates titles, symbols, colors and enabled state in place, so a like
     /// or follow doesn't rebuild the bar.
     private func updateButtons() {
+        let canSend = windows.canSendActiveCompose
         if let send = buttons[.sunsetSendSkeet] {
-            send.isEnabled = windows.canSendActiveCompose
+            send.isEnabled = canSend
+        }
+        let canSaveDraft = windows.canSaveActiveComposeDraft
+        if let saveDraft = buttons[.sunsetSaveDraft] {
+            saveDraft.isEnabled = canSaveDraft
+        }
+        for item in composerItems.allObjects {
+            switch item.identifier {
+            case .sunsetSendSkeet: item.isEnabled = canSend
+            case .sunsetSaveDraft: item.isEnabled = canSaveDraft
+            default: break
+            }
         }
 
         if context == .profile, let account = profileAccount, let model = keyMainModel() {
@@ -256,7 +288,8 @@ final class TouchBarController: NSObject, NSTouchBarDelegate {
 
     private func updateProfileButtons(for account: Account, model: AppModel) {
         if let follow = buttons[.sunsetProfileFollow] {
-            styleFollow(follow, isFollowing: account.isFollowing)
+            // On an account page the button says what it will do.
+            styleFollow(follow, isFollowing: account.isFollowing, followingTitle: "Unfollow")
         }
         let moderation = moderation(for: account, model: model)
         if let mute = buttons[.sunsetMute] {
@@ -271,11 +304,18 @@ final class TouchBarController: NSObject, NSTouchBarDelegate {
         }
     }
 
-    private func styleFollow(_ item: NSButtonTouchBarItem, isFollowing: Bool) {
-        item.title = isFollowing ? "Following" : "Follow"
+    private func styleFollow(
+        _ item: NSButtonTouchBarItem,
+        isFollowing: Bool,
+        followingTitle: String = "Following"
+    ) {
+        item.title = isFollowing ? followingTitle : "Follow"
+        let followingSymbol = followingTitle == "Unfollow"
+            ? "person.crop.circle.badge.minus"
+            : "person.crop.circle.badge.checkmark"
         item.image = symbol(
-            isFollowing ? "person.crop.circle.badge.checkmark" : "person.crop.circle.badge.plus",
-            label: "Follow"
+            isFollowing ? followingSymbol : "person.crop.circle.badge.plus",
+            label: item.title
         )
         item.bezelColor = isFollowing ? nil : NSColor(Theme.accent)
     }
@@ -286,6 +326,31 @@ final class TouchBarController: NSObject, NSTouchBarDelegate {
         _ touchBar: NSTouchBar,
         makeItemForIdentifier identifier: NSTouchBarItem.Identifier
     ) -> NSTouchBarItem? {
+        guard let item = makeButton(identifier) else { return nil }
+        buttons[identifier] = item
+        // The new item may be for a skeet that is already liked, etc.
+        scheduleRefresh()
+        return item
+    }
+
+    // MARK: - Composer
+
+    /// Identifiers the composer's text view adds after its own text items.
+    static let composerIdentifiers: [NSTouchBarItem.Identifier] = [
+        .fixedSpaceSmall, .sunsetSendSkeet, .sunsetSaveDraft,
+    ]
+
+    /// A fresh item for a composer text view's bar.
+    func makeComposerItem(_ identifier: NSTouchBarItem.Identifier) -> NSTouchBarItem? {
+        guard identifier != .fixedSpaceSmall,
+              Self.composerIdentifiers.contains(identifier),
+              let item = makeButton(identifier) else { return nil }
+        composerItems.add(item)
+        scheduleRefresh()
+        return item
+    }
+
+    private func makeButton(_ identifier: NSTouchBarItem.Identifier) -> NSButtonTouchBarItem? {
         let item: NSButtonTouchBarItem
         switch identifier {
         case .sunsetNewSkeet:
@@ -296,6 +361,8 @@ final class TouchBarController: NSObject, NSTouchBarDelegate {
             item.bezelColor = NSColor(Theme.accent)
             // Keep Send visible when the text view's own items crowd the bar.
             item.visibilityPriority = .high
+        case .sunsetSaveDraft:
+            item = button(identifier, "Save as Draft", "tray.and.arrow.down", #selector(saveDraft))
         case .sunsetReply:
             item = button(identifier, "Reply", "bubble.left", #selector(reply))
         case .sunsetReskeet:
@@ -321,9 +388,6 @@ final class TouchBarController: NSObject, NSTouchBarDelegate {
         default:
             return nil
         }
-        buttons[identifier] = item
-        // The new item may be for a skeet that is already liked, etc.
-        scheduleRefresh()
         return item
     }
 
@@ -358,6 +422,10 @@ final class TouchBarController: NSObject, NSTouchBarDelegate {
     @objc private func sendSkeet() {
         guard live.isAuthenticated else { return }
         windows.sendActiveComposeIfPossible()
+    }
+
+    @objc private func saveDraft() {
+        windows.saveActiveComposeAsDraft()
     }
 
     @objc private func reply() {

@@ -380,6 +380,21 @@ final class WindowCoordinator: NSObject, ObservableObject, NSWindowDelegate {
         return true
     }
 
+    var canSaveActiveComposeDraft: Bool {
+        activeComposeSession?.controller.hasContent ?? false
+    }
+
+    /// Saves the focused composer to Drafts and closes it, like "Save Draft"
+    /// in the close prompt. Closing matters: saving a new draft twice from
+    /// the same composer would store two copies.
+    func saveActiveComposeAsDraft() {
+        guard let session = activeComposeSession, session.controller.hasContent else {
+            return
+        }
+        session.controller.saveDraft()
+        forceCloseCompose(sessionID: session.id)
+    }
+
     func openDraft(_ draft: SkeetDraft) {
         closeDrafts()
         openCompose(draft: draft)
