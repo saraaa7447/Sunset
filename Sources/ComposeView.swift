@@ -238,7 +238,8 @@ final class ComposeController: ObservableObject {
                 media: $0.media,
                 isSensitive: $0.isSensitive,
                 statusID: $0.statusID,
-                linkFacets: $0.linkFacets
+                linkFacets: $0.linkFacets,
+                linkCard: $0.linkCard
             )
         } ?? draftQuoteDisplay
     }

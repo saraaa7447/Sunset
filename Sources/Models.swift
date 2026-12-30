@@ -636,6 +636,20 @@ struct SkeetLinkFacet: Hashable, Codable, Sendable {
     let url: URL
 }
 
+/// The preview card of a link a skeet embeds (`app.bsky.embed.external`).
+struct LinkCard: Hashable, Codable, Sendable {
+    let url: URL
+    let title: String
+    let description: String
+    let thumbnailURL: URL?
+
+    /// The site's host without "www.", shown on the card.
+    var displayHost: String {
+        let host = url.host ?? url.absoluteString
+        return host.hasPrefix("www.") ? String(host.dropFirst(4)) : host
+    }
+}
+
 struct QuotedSkeet: Hashable, Codable, Sendable {
     let authorName: String
     let authorHandle: String
@@ -647,6 +661,7 @@ struct QuotedSkeet: Hashable, Codable, Sendable {
     var isSensitive: Bool
     var statusID: String?
     let linkFacets: [SkeetLinkFacet]
+    let linkCard: LinkCard?
 
     init(
         authorName: String,
@@ -658,7 +673,8 @@ struct QuotedSkeet: Hashable, Codable, Sendable {
         media: [Media] = [],
         isSensitive: Bool = false,
         statusID: String? = nil,
-        linkFacets: [SkeetLinkFacet] = []
+        linkFacets: [SkeetLinkFacet] = [],
+        linkCard: LinkCard? = nil
     ) {
         self.authorName = authorName
         self.authorHandle = authorHandle
@@ -670,6 +686,7 @@ struct QuotedSkeet: Hashable, Codable, Sendable {
         self.isSensitive = isSensitive
         self.statusID = statusID
         self.linkFacets = linkFacets
+        self.linkCard = linkCard
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -683,6 +700,7 @@ struct QuotedSkeet: Hashable, Codable, Sendable {
         case isSensitive
         case statusID
         case linkFacets
+        case linkCard
     }
 
     /// Missing media keys in a cached quote decode as empty instead of failing.
@@ -698,6 +716,7 @@ struct QuotedSkeet: Hashable, Codable, Sendable {
         isSensitive = try container.decodeIfPresent(Bool.self, forKey: .isSensitive) ?? false
         statusID = try container.decodeIfPresent(String.self, forKey: .statusID)
         linkFacets = try container.decodeIfPresent([SkeetLinkFacet].self, forKey: .linkFacets) ?? []
+        linkCard = try container.decodeIfPresent(LinkCard.self, forKey: .linkCard)
     }
 
     var authorAccount: Account {
@@ -731,6 +750,7 @@ struct QuotedSkeet: Hashable, Codable, Sendable {
             media: media,
             languageCode: nil,
             linkFacets: linkFacets,
+            linkCard: linkCard,
             isSensitive: isSensitive
         )
     }
@@ -811,6 +831,9 @@ struct Skeet: Identifiable, Hashable, Codable, Sendable {
     /// URI of the thread's top post, for replies. Used by "Mute thread".
     let replyRootID: String?
     let replyToHandle: String?
+    /// The embedded link card, drawn as a clickable preview.
+    let linkCard: LinkCard?
+    /// The link to use for domain muting: the card's link when there is one.
     let linkURL: URL?
     let isSensitive: Bool
     /// True when Bluesky returned a blocked placeholder for this skeet. A
@@ -843,6 +866,7 @@ struct Skeet: Identifiable, Hashable, Codable, Sendable {
         replyToID: String? = nil,
         replyRootID: String? = nil,
         replyToHandle: String? = nil,
+        linkCard: LinkCard? = nil,
         linkURL: URL? = nil,
         isSensitive: Bool = false,
         isBlocked: Bool = false,
@@ -871,7 +895,8 @@ struct Skeet: Identifiable, Hashable, Codable, Sendable {
         self.replyToID = replyToID
         self.replyRootID = replyRootID
         self.replyToHandle = replyToHandle
-        self.linkURL = linkURL
+        self.linkCard = linkCard
+        self.linkURL = linkURL ?? linkCard?.url
         self.isSensitive = isSensitive
         self.isBlocked = isBlocked
         self.deletedAt = deletedAt
@@ -901,6 +926,7 @@ struct Skeet: Identifiable, Hashable, Codable, Sendable {
         case replyToID
         case replyRootID
         case replyToHandle
+        case linkCard
         case linkURL
         case isSensitive
         case isBlocked
@@ -933,6 +959,7 @@ struct Skeet: Identifiable, Hashable, Codable, Sendable {
         let replyToID = try c.decodeIfPresent(String.self, forKey: .replyToID)
         let replyRootID = try c.decodeIfPresent(String.self, forKey: .replyRootID)
         let replyToHandle = try c.decodeIfPresent(String.self, forKey: .replyToHandle)
+        let linkCard = try c.decodeIfPresent(LinkCard.self, forKey: .linkCard)
         let linkURL = try c.decodeIfPresent(URL.self, forKey: .linkURL)
         let isSensitive = try c.decodeIfPresent(Bool.self, forKey: .isSensitive) ?? false
         let isBlocked = try c.decodeIfPresent(Bool.self, forKey: .isBlocked) ?? false
@@ -962,6 +989,7 @@ struct Skeet: Identifiable, Hashable, Codable, Sendable {
             replyToID: replyToID,
             replyRootID: replyRootID,
             replyToHandle: replyToHandle,
+            linkCard: linkCard,
             linkURL: linkURL,
             isSensitive: isSensitive,
             isBlocked: isBlocked,

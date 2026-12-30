@@ -1424,22 +1424,41 @@ def media_from_embed(embed: Any, author_did: str = "") -> list[dict[str, Any]]:
                 author_did,
             )
         )
-    elif "external" in py_type:
-        external = to_dict(data.get("external") or data)
-        thumb = external.get("thumb")
-        if thumb:
-            media.append(
-                serialize_media_item(
-                    {
-                        "kind": "photo",
-                        "thumbnail_url": thumb.get("url") if isinstance(thumb, dict) else thumb,
-                        "alt": external.get("title"),
-                    },
-                    author_did,
-                )
-            )
+    # External link cards are not media; serialize_link_card handles them.
 
     return media
+
+
+def serialize_link_card(embed: Any) -> dict[str, Any] | None:
+    """The link preview card of an `app.bsky.embed.external` embed.
+
+    It may sit directly on the skeet or as the media half of a
+    recordWithMedia (a quote plus a link card).
+    """
+    data = to_dict(embed)
+    if not data:
+        return None
+    py_type = str(data.get("py_type") or data.get("$type") or "")
+    if "recordWithMedia" in py_type:
+        return serialize_link_card(data.get("media"))
+    if "external" not in py_type:
+        return None
+
+    external = to_dict(data.get("external") or data)
+    uri = str(external.get("uri") or "").strip()
+    if not uri:
+        return None
+    thumb = external.get("thumb")
+    if isinstance(thumb, dict):
+        # Only hydrated views carry a URL; a raw record blob has none.
+        thumb = thumb.get("url") or thumb.get("fullsize")
+    thumb_url = thumb if isinstance(thumb, str) and thumb.startswith("http") else None
+    return {
+        "uri": uri,
+        "title": str(external.get("title") or "").strip(),
+        "description": str(external.get("description") or "").strip(),
+        "thumbnail_url": thumb_url,
+    }
 
 
 def serialize_link_facets(record: Any) -> list[dict[str, Any]]:
@@ -1497,8 +1516,10 @@ def serialize_quoted(embed: Any, viewer_did: str | None = None) -> dict[str, Any
     author_did = str(author.get("did") or "")
     verification = to_dict(author.get("verification"))
     media: list[dict[str, Any]] = []
+    link_card: dict[str, Any] | None = None
     for nested_embed in record_view.get("embeds") or []:
         media.extend(media_from_embed(nested_embed, author_did))
+        link_card = link_card or serialize_link_card(nested_embed)
 
     return {
         "id": uri,
@@ -1515,6 +1536,7 @@ def serialize_quoted(embed: Any, viewer_did: str | None = None) -> dict[str, Any
         ),
         "created_at": iso_string(record_view.get("indexed_at") or value.get("created_at")),
         "media": media[:4],
+        "link_card": link_card,
         "is_sensitive": is_sensitive(
             {"labels": record_view.get("labels"), "record": value}
         ),
@@ -1539,6 +1561,7 @@ def embedded_skeet_dict(skeet: dict[str, Any] | None) -> dict[str, Any] | None:
         "author_is_verified": bool(author.get("is_verified")),
         "created_at": skeet.get("created_at"),
         "media": skeet.get("media") or [],
+        "link_card": skeet.get("link_card"),
         "is_sensitive": bool(skeet.get("is_sensitive")),
         "viewer_did": "",
     }
@@ -1562,6 +1585,7 @@ def embedded_skeet(skeet: Any, viewer_did: str | None = None) -> dict[str, Any] 
         "author_is_verified": bool(author.get("is_verified")),
         "created_at": skeet.get("created_at"),
         "media": skeet.get("media") or [],
+        "link_card": skeet.get("link_card"),
         "is_sensitive": bool(skeet.get("is_sensitive")),
         "viewer_did": viewer_did or "",
     }
@@ -1632,6 +1656,7 @@ def serialize_skeet(
         "is_bookmarked": bool(viewer.get("bookmarked")) or uri in bookmarked,
         "media": media_from_embed(embed, str(author_data.get("did") or "")),
         "quoted_skeet": serialize_quoted(embed, viewer_did),
+        "link_card": serialize_link_card(embed),
         "reply_context": None,
         "reply_to_id": str(reply_parent.get("uri") or "") or None,
         "reply_root_id": str(to_dict(reply.get("root")).get("uri") or "") or None,

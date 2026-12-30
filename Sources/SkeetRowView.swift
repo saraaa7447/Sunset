@@ -187,6 +187,10 @@ struct SkeetRowView: View {
                         )
                     }
 
+                    if let linkCard = skeet.linkCard {
+                        LinkCardView(card: linkCard)
+                    }
+
                     if let quoted = skeet.quotedSkeet {
                         QuotedSkeetView(quoted: quoted) {
                             let store = AppStore.shared
