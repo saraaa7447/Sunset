@@ -359,6 +359,11 @@ final class WindowCoordinator: NSObject, ObservableObject, NSWindowDelegate {
         )
     }
 
+    /// The composer in the key window, if the key window is a composer.
+    var activeComposeController: ComposeController? {
+        activeComposeSession?.controller
+    }
+
     var canSendActiveCompose: Bool {
         guard let session = activeComposeSession else { return false }
         return session.controller.canSkeet

@@ -18,9 +18,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     private var mainWindows: [MainWindowController] = []
     private var activeWindow: MainWindowController?
     private var pageKeyMonitor: Any?
-    private lazy var touchBarController = TouchBarController { [weak self] in
-        self?.newSkeet(nil)
-    }
+    private lazy var touchBarController = TouchBarController(
+        store: store,
+        live: live,
+        windows: windows,
+        keyMainModel: { [weak self] in
+            self?.mainWindows.first { $0.window.isKeyWindow }?.model
+        }
+    )
 
     private var activeModel: AppModel {
         activeWindow?.model ?? primaryModel
@@ -46,7 +51,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         ImageCache.configureURLCache()
         FontLoader.registerFonts()
         buildMenu()
-        NSApp.touchBar = touchBarController.makeTouchBar()
+        NSApp.touchBar = touchBarController.touchBar
+        touchBarController.start()
         installPageKeyMonitor()
         systemNotifications.configure()
         systemNotifications.setWindowCoordinator(windows)
