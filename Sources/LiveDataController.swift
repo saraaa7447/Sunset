@@ -5002,7 +5002,25 @@ enum LiveMapper {
             media: quotedMedia,
             isSensitive: bool(dictionary["is_sensitive"]),
             statusID: string(dictionary["id"]),
-            linkFacets: linkFacets(from: dictionary["link_facets"])
+            linkFacets: linkFacets(from: dictionary["link_facets"]),
+            linkCard: linkCard(from: dictionary["link_card"])
+        )
+    }
+
+    static func linkCard(from value: Any?) -> LinkCard? {
+        guard let dictionary = value as? [String: Any],
+              let raw = nonEmptyString(dictionary["uri"]),
+              let url = URL(string: raw),
+              let scheme = url.scheme?.lowercased(),
+              scheme == "http" || scheme == "https" else {
+            return nil
+        }
+        return LinkCard(
+            url: url,
+            title: nonEmptyString(dictionary["title"]) ?? "",
+            description: nonEmptyString(dictionary["description"]) ?? "",
+            thumbnailURL: nonEmptyString(dictionary["thumbnail_url"])
+                .flatMap(URL.init(string:))
         )
     }
 
@@ -5044,6 +5062,7 @@ enum LiveMapper {
             replyToID: string(dictionary["reply_to_id"]),
             replyRootID: string(dictionary["reply_root_id"]),
             replyToHandle: string(dictionary["reply_to_handle"]),
+            linkCard: linkCard(from: dictionary["link_card"]),
             isSensitive: bool(dictionary["is_sensitive"]),
             isBlocked: bool(dictionary["is_blocked"])
         )

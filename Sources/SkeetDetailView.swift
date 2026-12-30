@@ -426,6 +426,10 @@ struct SkeetDetailView: View {
                 )
             }
 
+            if let linkCard = current.linkCard {
+                LinkCardView(card: linkCard)
+            }
+
             if let quoted = current.quotedSkeet {
                 QuotedSkeetView(quoted: quoted) {
                     model.openQuotedSkeet(

@@ -873,6 +873,10 @@ struct QuotedSkeetView: View {
                         singleHeight: mediaHeight
                     )
                 }
+
+                if let linkCard = quoted.linkCard {
+                    LinkCardView(card: linkCard, compact: true)
+                }
             }
         }
         .padding(10)
@@ -886,6 +890,126 @@ struct QuotedSkeetView: View {
                 .stroke(Theme.chromeSeparator, lineWidth: 1)
         )
         .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+    }
+}
+
+/// A clickable preview of a link a skeet embeds: thumbnail, title,
+/// description and site. Clicking opens the link. `compact` puts a small
+/// thumbnail beside the text, for cards nested inside quotes.
+struct LinkCardView: View {
+    let card: LinkCard
+    var compact = false
+
+    @Environment(\.openURL) private var openURL
+    @State private var isHovered = false
+
+    private var cornerRadius: CGFloat { compact ? 10 : 12 }
+
+    var body: some View {
+        Button {
+            openURL(card.url)
+        } label: {
+            Group {
+                if compact {
+                    compactLayout
+                } else {
+                    fullLayout
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                    .fill(Theme.textPrimary.opacity(isHovered ? 0.05 : 0.02))
+            )
+            .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                    .stroke(Theme.chromeSeparator, lineWidth: 1)
+            )
+            .contentShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .onHover { isHovered = $0 }
+        .help(card.url.absoluteString)
+        .contextMenu {
+            Button("Open Link") { openURL(card.url) }
+            Button("Copy Link") {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(card.url.absoluteString, forType: .string)
+            }
+        }
+    }
+
+    private var fullLayout: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            if let thumbnailURL = card.thumbnailURL {
+                Color.clear
+                    .aspectRatio(1.91, contentMode: .fit)
+                    .overlay { thumbnail(thumbnailURL) }
+                    .clipped()
+
+                Rectangle()
+                    .fill(Theme.chromeSeparator)
+                    .frame(height: 1)
+            }
+            text
+                .padding(.horizontal, 12)
+                .padding(.vertical, 10)
+        }
+    }
+
+    private var compactLayout: some View {
+        HStack(alignment: .center, spacing: 10) {
+            if let thumbnailURL = card.thumbnailURL {
+                thumbnail(thumbnailURL)
+                    .frame(width: 64, height: 64)
+                    .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+            }
+            text
+        }
+        .padding(8)
+    }
+
+    private var text: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            if !card.title.isEmpty {
+                Text(card.title)
+                    .font(Theme.inter(compact ? 13 : 14, weight: .semibold))
+                    .foregroundColor(Theme.textPrimary)
+                    .lineLimit(2)
+                    .multilineTextAlignment(.leading)
+            }
+            if !card.description.isEmpty {
+                Text(card.description)
+                    .font(Theme.inter(compact ? 12 : 13))
+                    .foregroundColor(Theme.textSecondary)
+                    .lineLimit(compact ? 1 : 2)
+                    .multilineTextAlignment(.leading)
+            }
+            HStack(spacing: 4) {
+                Image(systemName: "globe")
+                    .font(.system(size: 10, weight: .medium))
+                Text(card.displayHost)
+                    .font(Theme.inter(12))
+                    .lineLimit(1)
+            }
+            .foregroundColor(Theme.textSecondary)
+            .padding(.top, card.title.isEmpty && card.description.isEmpty ? 0 : 2)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func thumbnail(_ url: URL) -> some View {
+        CachedAsyncImage(url: url) { phase in
+            switch phase {
+            case .success(let image):
+                image
+                    .resizable()
+                    .scaledToFill()
+            default:
+                Theme.textPrimary.opacity(0.05)
+            }
+        }
     }
 }
 
