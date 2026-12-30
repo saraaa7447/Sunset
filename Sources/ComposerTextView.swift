@@ -310,6 +310,16 @@ final class ComposerNSTextView: NSTextView {
 
     private var isDropTargeted = false
 
+    /// Keep the system's text items (suggestions, formatting) and add the
+    /// app-wide items, such as New Skeet, after them.
+    override func makeTouchBar() -> NSTouchBar? {
+        let touchBar = super.makeTouchBar() ?? NSTouchBar()
+        if !touchBar.defaultItemIdentifiers.contains(.otherItemsProxy) {
+            touchBar.defaultItemIdentifiers.append(.otherItemsProxy)
+        }
+        return touchBar
+    }
+
     override func keyDown(with event: NSEvent) {
         let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
         let isCommand = flags.contains(.command)
