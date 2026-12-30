@@ -310,6 +310,25 @@ final class ComposerNSTextView: NSTextView {
 
     private var isDropTargeted = false
 
+    /// Keep the system's text items (suggestions, formatting) and add the
+    /// composer's own buttons, Skeet (send) and Save as Draft, after them. They
+    /// are added directly instead of through `.otherItemsProxy`, which did
+    /// not bring in the app bar's Skeet button.
+    override func makeTouchBar() -> NSTouchBar? {
+        let touchBar = super.makeTouchBar() ?? NSTouchBar()
+        var identifiers = touchBar.defaultItemIdentifiers.filter { $0 != .otherItemsProxy }
+        // Items given as templates need no delegate, so this works whatever
+        // delegate AppKit gave the text view's bar.
+        for identifier in TouchBarController.composerIdentifiers {
+            if let item = TouchBarController.shared?.makeComposerItem(identifier) {
+                touchBar.templateItems.insert(item)
+            }
+            identifiers.append(identifier)
+        }
+        touchBar.defaultItemIdentifiers = identifiers
+        return touchBar
+    }
+
     override func keyDown(with event: NSEvent) {
         let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
         let isCommand = flags.contains(.command)
